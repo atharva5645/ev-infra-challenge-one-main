@@ -165,7 +165,11 @@ class EvRegistrationRecord(BaseModel):
 
 
 class EvRegistrationsSummary(BaseModel):
-    total_evs: int
+    total_registrations: int
+    period_start: str | None = None
+    period_end: str | None = None
+    data_type: str = "registration_flow"
+    current_active_ev_population: None = None
     two_wheeler_count: int
     three_wheeler_count: int
     four_wheeler_count: int

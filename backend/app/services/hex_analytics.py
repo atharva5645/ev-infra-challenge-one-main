@@ -58,14 +58,18 @@ def compute_hex_metrics(
             for neighbor in h3.grid_disk(base_cell, expand_disk_k):
                 all_cells.add(neighbor)
 
-    # 3. For each cell, calculate metrics
-    total_active = len(cells_with_chargers)
-    base_demand_per_cell = max(10, district_ev_demand // max(1, len(all_cells)))
+    # 3. Conserve the source total. This uniform synthetic allocation is only
+    # a demonstration proxy, not measured local demand or active EV stock.
+    ordered_cells = sorted(all_cells)
+    input_total = max(0, district_ev_demand)
+    base_allocation, remainder = divmod(input_total, len(ordered_cells))
+    allocation = {cell: base_allocation + (index < remainder)
+                  for index, cell in enumerate(ordered_cells)}
 
     hex_cells: list[dict[str, Any]] = []
     nearest_dists: list[float] = []
 
-    for cell_id in all_cells:
+    for cell_id in ordered_cells:
         center_lat, center_lon = h3.cell_to_latlng(cell_id)
         station_list = cells_with_chargers.get(cell_id, [])
         ch_count = len(station_list)
@@ -75,8 +79,7 @@ def compute_hex_metrics(
         min_dist = min(haversine_km((center_lat, center_lon), pt) for pt in charger_points)
         nearest_dists.append(min_dist)
 
-        # Demand weighting: higher where chargers are clustered or in center
-        cell_demand = base_demand_per_cell * (2.5 if ch_count > 0 else 1.0)
+        cell_demand = allocation[cell_id]
 
         # Composite gap calculation
         # Factors:
@@ -128,11 +131,11 @@ def compute_hex_metrics(
             "adequate_cells": low_count,
             "avg_nearest_charger_km": avg_dist,
         },
-        "formula": "gap_score = 0.40 * (1/(1+chargers)) + 0.35 * min(1, dist_km/10) + 0.25 * min(1, demand/400)",
+        "formula": "gap_score = 0.40 * (1/(1+chargers)) + 0.35 * min(1, dist_km/10) + 0.25 * min(1, uniform_registration_proxy/400)",
         "assumptions": [
             f"H3 hexagonal spatial partitioning at resolution {res} (~{5.16 if res == 7 else 0.74} km² per hexagon).",
             "Distance to nearest charger is straight-line Haversine distance from cell centroid to closest station.",
-            "EV demand is an allocated spatial proxy based on district VAHAN totals, not household micro-survey.",
+            "Synthetic registration flow is distributed uniformly across the displayed hexes; total allocation equals the input and is not local demand or active EV stock.",
         ],
     }
 

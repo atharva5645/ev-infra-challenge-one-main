@@ -93,13 +93,24 @@ def _make_station_candidate(
         return None
     supported = station.get("supported_vehicle_classes") or []
     compatibility = "Compatible" if vehicle_class in supported else "Unknown" if not supported else "Not listed"
+    st_name = station.get("name") or station.get("city") or station.get("address") or station.get("id") or "Station"
     return {
-        "id": station["id"], "name": station["name"], "latitude": station["latitude"], "longitude": station["longitude"],
-        "state": station["state"], "district": station["district"], "charger_type": station["charger_type"],
-        "power_kw": station.get("power_kw"), "total_chargers": station["total_chargers"],
-        "total_connectors": station["total_connectors"], "supported_vehicle_classes": supported,
-        "compatibility_status": compatibility, "source": station["source"], "snapshot_date": station["snapshot_date"],
-        "distance_from_route_km": round(lateral_km, 2), "route_progress_km": round(progress_km, 2),
+        "id": station.get("id", "unknown"),
+        "name": st_name,
+        "latitude": station.get("latitude", 0.0),
+        "longitude": station.get("longitude", 0.0),
+        "state": station.get("state", ""),
+        "district": station.get("district", ""),
+        "charger_type": station.get("charger_type", "Standard"),
+        "power_kw": station.get("power_kw"),
+        "total_chargers": station.get("total_chargers", 1),
+        "total_connectors": station.get("total_connectors", 1),
+        "supported_vehicle_classes": supported,
+        "compatibility_status": compatibility,
+        "source": station.get("source", "BEE Directory"),
+        "snapshot_date": station.get("snapshot_date", "2025-10-26"),
+        "distance_from_route_km": round(lateral_km, 2),
+        "route_progress_km": round(progress_km, 2),
         "_lateral_km": lateral_km,
     }
 

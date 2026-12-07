@@ -136,8 +136,8 @@ export default function GapAssessment() {
             <div className="gap-score-card">
               <div className="gap-result-heading">
                 <div>
-                  <span className="gap-kicker">NATIONAL FLEET SKEW ANALYSIS</span>
-                  <h3>{disparityData.state} EV Reality: 2W & 3W Make Up {disparityData.fleet_share_2w3w_pct}% of Fleet</h3>
+                  <span className="gap-kicker">SYNTHETIC REGISTRATION MIX · DEMONSTRATION</span>
+                  <h3>{disparityData.state}: 2W & 3W make up {disparityData.fleet_share_2w3w_pct}% of demonstration registrations</h3>
                   <p>Comparing 4W-only public chargers vs. Light EV (2W/3W) charging point access</p>
                 </div>
                 <span className="priority-pill priority-high" style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #f87171' }}>
@@ -146,12 +146,12 @@ export default function GapAssessment() {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, marginTop: 16 }}>
                 <div style={{ padding: 12, background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }}>
-                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>2W/3W Registered Fleet Share</span>
+                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>2W/3W registration share (synthetic)</span>
                   <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#0f766e' }}>{disparityData.fleet_share_2w3w_pct}%</div>
                   <small style={{ color: '#64748b' }}>Mass-market personal and commercial mobility</small>
                 </div>
                 <div style={{ padding: 12, background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }}>
-                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>4W Car Registered Share</span>
+                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>4W registration share (synthetic)</span>
                   <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#3b82f6' }}>{disparityData.fleet_share_4w_pct}%</div>
                   <small style={{ color: '#64748b' }}>Passenger four-wheelers</small>
                 </div>
@@ -224,7 +224,7 @@ export default function GapAssessment() {
                   <li key={idx} style={{ marginBottom: 6 }}>{item}</li>
                 ))}
               </ul>
-              <small>Calibrated to MoRTH VAHAN national statistics & BEE charging directory.</small>
+              <small>Uses synthetic demonstration registrations and BEE-attributed charging directory data. Registration flows are not active EV stock or verified VAHAN evidence.</small>
             </div>
           </>
         )}

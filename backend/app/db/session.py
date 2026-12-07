@@ -1,10 +1,12 @@
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "ev_infra.db"
+load_dotenv(DB_PATH.parent / ".env", override=False)
 DEFAULT_SQLITE_URL = f"sqlite+aiosqlite:///{DB_PATH}"
 
 DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_SQLITE_URL)

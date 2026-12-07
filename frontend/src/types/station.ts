@@ -51,9 +51,59 @@ export type ChargerPageMeta = {
   snapshotDate: string
   snapshotLabel: string
   attribution: string
+  served_from?: string
+  is_live?: boolean
   data_sources?: DataSourceItem[]
   assumptions_used?: string[]
   generated_at?: string
+}
+
+export type ComputedGapZone = {
+  id: string
+  name: string
+  type: string
+  severity: string
+  state: string
+  district: string
+  center: [number, number]
+  radius: number
+  gap_distance_km: number
+  chargers_in_zone: number
+  color: string
+  note: string
+  recommendation: string
+  source: string
+}
+
+export type GapZonesResponse = {
+  success: boolean
+  data: ComputedGapZone[]
+  count: number
+  meta: ExplainabilityMeta
+}
+
+export type SystemStatus = {
+  success: boolean
+  is_online: boolean
+  live_upstream_url: string
+  live_dataset_total: number | null
+  offline_snapshot_total: number
+  active_mode: 'live' | 'offline'
+  generated_at: string
+}
+
+export type NearbyChargerStation = MapStation & {
+  distance_km: number
+}
+
+export type NearbyChargersResponse = {
+  success: boolean
+  data: NearbyChargerStation[]
+  user_location: { latitude: number; longitude: number }
+  radius_km: number
+  count: number
+  total_found: number
+  meta: ChargerPageMeta
 }
 
 export type StateOption = {
@@ -250,7 +300,11 @@ export type EvRegistrationsResponse = {
   success: boolean
   data: EvRegistrationRecord[]
   summary: {
-    total_evs: number
+    total_registrations: number
+    period_start: string | null
+    period_end: string | null
+    data_type: 'registration_flow'
+    current_active_ev_population: null
     two_wheeler_count: number
     three_wheeler_count: number
     four_wheeler_count: number

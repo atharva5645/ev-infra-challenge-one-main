@@ -56,9 +56,11 @@ from app.services.db_service import (
     query_chargers,
 )
 from app.services.gap_assessment import calculate_gap_assessment
+from app.services.gap_zones import compute_real_gap_zones
 from app.services.hex_analytics import compute_hex_metrics
 from app.services.requirements_estimator import calculate_requirements
-from app.services.trip_planner import calculate_trip_plan, find_corridor, list_corridors
+from app.services.trip_planner import calculate_trip_plan, find_corridor, haversine_km, list_corridors
+from app.services.vahan_validation import district_matches
 
 
 UPSTREAM_BASE_URL = "https://ev-charging-stations-api.vercel.app"
@@ -132,13 +134,17 @@ _station_id_pattern = re.compile(r"^evs_[0-9a-f]{10}$")
 
 SNAPSHOT_FILE = Path(__file__).resolve().parent / "data" / "bee_snapshot.json"
 _LOCAL_SNAPSHOT: dict[str, Any] | None = None
+_SNAPSHOT_MTIME: float = 0.0
 
 
 def _get_snapshot() -> dict[str, Any]:
-    global _LOCAL_SNAPSHOT
-    if _LOCAL_SNAPSHOT is None and SNAPSHOT_FILE.exists():
-        with open(SNAPSHOT_FILE, "r", encoding="utf-8") as f:
-            _LOCAL_SNAPSHOT = json.load(f)
+    global _LOCAL_SNAPSHOT, _SNAPSHOT_MTIME
+    if SNAPSHOT_FILE.exists():
+        mtime = SNAPSHOT_FILE.stat().st_mtime
+        if _LOCAL_SNAPSHOT is None or mtime > _SNAPSHOT_MTIME:
+            with open(SNAPSHOT_FILE, "r", encoding="utf-8") as f:
+                _LOCAL_SNAPSHOT = json.load(f)
+            _SNAPSHOT_MTIME = mtime
     return _LOCAL_SNAPSHOT or {}
 
 
@@ -159,7 +165,7 @@ def _get_local_snapshot_data(path: str, params: dict[str, Any]) -> Any | None:
     if path == "/v1/cities":
         st = str(params.get("state", ""))
         cities = snap.get("cities_by_state", {}).get(st, [])
-        return {"success": True, "data": cities}
+        return {"success": True, "data": cities, "meta": {"count": len(cities)}}
     if path == "/v1/stations":
         st_filter = params.get("state")
         dist_filter = params.get("district")
@@ -169,6 +175,13 @@ def _get_local_snapshot_data(path: str, params: dict[str, Any]) -> Any | None:
         all_st = snap.get("stations", [])
         filtered = []
         for s in all_st:
+            if params.get("location_quality") == "ok" and s.get("location_quality") not in (None, "ok"):
+                continue
+            lat = s.get("latitude")
+            lon = s.get("longitude")
+            if lat is not None and lon is not None:
+                if not (6.0 <= float(lat) <= 38.0 and 68.0 <= float(lon) <= 98.0):
+                    continue
             if st_filter and s.get("state", "").casefold() != str(st_filter).casefold():
                 continue
             if dist_filter:
@@ -205,17 +218,89 @@ def _get_local_snapshot_data(path: str, params: dict[str, Any]) -> Any | None:
                 "attribution": snap.get("attribution", ""),
             },
         }
+    if path == "/v1/stations/near":
+        try:
+            center_lat = float(params["lat"])
+            center_lng = float(params["lng"])
+            radius_km = float(params.get("radius", 10.0))
+        except (KeyError, ValueError, TypeError):
+            return None
+
+        limit = int(params.get("limit", 50))
+        veh_filter = params.get("vehicle")
+        all_st = snap.get("stations", [])
+        nearby_stations = []
+        for s in all_st:
+            lat = s.get("latitude")
+            lon = s.get("longitude")
+            if lat is None or lon is None:
+                continue
+            if not (6.0 <= float(lat) <= 38.0 and 68.0 <= float(lon) <= 98.0):
+                continue
+            if veh_filter:
+                classes = [c.lower() for c in (s.get("vehicle_classes") or [])]
+                if veh_filter in ("two_three_wheeler", "2W", "3W"):
+                    if "two_three_wheeler" not in classes and "2w" not in classes and "3w" not in classes:
+                        continue
+                elif veh_filter in ("car", "4W"):
+                    if "car" not in classes and "4w" not in classes:
+                        continue
+                elif veh_filter in ("bus", "BUS"):
+                    if "bus" not in classes:
+                        continue
+            dist = haversine_km((center_lat, center_lng), (float(lat), float(lon)))
+            if dist <= radius_km:
+                s_copy = copy.deepcopy(s)
+                s_copy["distance_km"] = round(dist, 2)
+                nearby_stations.append(s_copy)
+
+        nearby_stations.sort(key=lambda x: x["distance_km"])
+        page_rows = nearby_stations[:limit]
+        return {
+            "success": True,
+            "data": page_rows,
+            "meta": {
+                "center": {"lat": center_lat, "lng": center_lng},
+                "radius_km": radius_km,
+                "total": len(nearby_stations),
+                "total_found": len(nearby_stations),
+                "count": len(page_rows),
+                "page": 1,
+                "limit": limit,
+                "total_pages": max(1, math.ceil(len(nearby_stations) / limit)) if limit else 1,
+                "source": snap.get("meta", {}).get("source", {}),
+                "attribution": snap.get("attribution", ""),
+            },
+        }
     return None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from migrations.phase1_private_workspace import migrate
+    from migrations.phase2_vahan_data import migrate as migrate_vahan
+    from migrations.phase3_gis_analysis import migrate as migrate_gis
+    from migrations.phase31_candidate_reliability import migrate as migrate_candidate_reliability
+    from app.db.session import Base, engine
+    from sqlalchemy import inspect
+    # A brand-new local SQLite database needs the legacy public tables before
+    # the existing seed function can query them. Existing databases are migrated
+    # additively below without resetting public data.
+    async with engine.begin() as connection:
+        has_states = await connection.run_sync(lambda sync: inspect(sync).has_table("states"))
+        if not has_states:
+            await connection.run_sync(Base.metadata.create_all)
     # Ensure offline database is initialized and seeded
     try:
         from app.db.ingest import seed_database_if_empty
         await seed_database_if_empty()
     except Exception as e:
         print(f"Startup DB initialization: {e}")
+
+    await migrate()
+    await migrate_vahan()
+    await migrate_gis()
+    await migrate_candidate_reliability()
 
     app.state.upstream_client = httpx.AsyncClient(
         base_url=UPSTREAM_BASE_URL,
@@ -233,32 +318,45 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-_cors_env = os.getenv("ALLOWED_ORIGINS", "")
-if _cors_env.strip() == "*" or not _cors_env.strip():
-    _cors_origins = ["*"]
-else:
-    _cors_origins = [origin.strip() for origin in _cors_env.split(",") if origin.strip()]
+_cors_env = ",".join(filter(None, (os.getenv("ALLOWED_ORIGINS", ""), os.getenv("FRONTEND_URL", ""))))
+_cors_origins = [origin.strip() for origin in _cors_env.split(",") if origin.strip() and origin.strip() != "*"]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+from app.routers import admin as admin_router, projects as projects_router, vahan as vahan_router, project_gis as project_gis_router
 
-async def _get_upstream_json(path: str, params: dict[str, str | int], *, refresh: bool = False) -> Any:
-    """Read a cached response (served from local database/snapshot by default for offline demo)."""
-    key = f"{path}?" + "&".join(f"{name}={params[name]}" for name in sorted(params))
-    now = time.monotonic()
+app.include_router(projects_router.router)
+app.include_router(admin_router.router)
+app.include_router(vahan_router.router)
+app.include_router(project_gis_router.router)
 
-    # Fast offline fallback: if USE_LIVE_UPSTREAM is not set, serve immediately from local data
-    use_live = os.getenv("USE_LIVE_UPSTREAM", "false").lower() in ("true", "1")
-    if not use_live:
+
+async def _get_upstream_json(
+    path: str,
+    params: dict[str, str | int],
+    *,
+    refresh: bool = False,
+    source_mode: str = "auto",
+) -> Any:
+    """Read a response from live upstream API or smoothly fallback to local database/snapshot."""
+    # Fast offline fallback: if explicitly requested offline, serve immediately from local data
+    if source_mode == "offline":
         local_data = _get_local_snapshot_data(path, params)
         if local_data is not None:
-            return copy.deepcopy(local_data)
+            resp = copy.deepcopy(local_data)
+            if isinstance(resp, dict) and "meta" in resp:
+                resp["meta"]["served_from"] = "local_snapshot"
+            return resp
+
+    key = f"{path}?" + "&".join(f"{name}={params[name]}" for name in sorted(params))
+    now = time.monotonic()
 
     async with _cache_lock:
         cached = _cache.get(key)
@@ -269,30 +367,40 @@ async def _get_upstream_json(path: str, params: dict[str, str | int], *, refresh
         while _upstream_request_times and now - _upstream_request_times[0] >= UPSTREAM_WINDOW_SECONDS:
             _upstream_request_times.popleft()
         if len(_upstream_request_times) >= UPSTREAM_REQUESTS_PER_WINDOW:
-            retry_after = max(1, math.ceil(UPSTREAM_WINDOW_SECONDS - (now - _upstream_request_times[0])))
-            raise HTTPException(
-                status_code=429,
-                detail="Upstream request budget reached; cached results remain available.",
-                headers={"Retry-After": str(retry_after)},
-            )
+            local_data = _get_local_snapshot_data(path, params)
+            if local_data is not None:
+                resp = copy.deepcopy(local_data)
+                if isinstance(resp, dict) and "meta" in resp:
+                    resp["meta"]["served_from"] = "local_snapshot"
+                    resp["meta"]["fallback_reason"] = "rate_limit"
+                return resp
 
         client: httpx.AsyncClient = app.state.upstream_client
         try:
-            response = await client.get(path, params=params)
+            # Clamped copy of params for upstream: upstream strictly requires 1 <= limit <= 100
+            upstream_req_params = dict(params)
+            if "limit" in upstream_req_params:
+                try:
+                    upstream_req_params["limit"] = min(max(1, int(upstream_req_params["limit"])), 100)
+                except (ValueError, TypeError):
+                    upstream_req_params["limit"] = 100
+
+            response = await client.get(path, params=upstream_req_params, timeout=5.0)
             _upstream_request_times.append(time.monotonic())
             response.raise_for_status()
             payload = response.json()
-        except Exception as exc:
-            # Automatic graceful offline fallback if upstream times out or is unreachable
+            if isinstance(payload, dict) and "meta" in payload:
+                payload["meta"]["served_from"] = "live_upstream"
+        except Exception:
+            # Automatic graceful offline fallback if upstream times out, fails or is unreachable
             local_data = _get_local_snapshot_data(path, params)
             if local_data is not None:
-                _cache[key] = (now, local_data, datetime.now(timezone.utc))
-                return copy.deepcopy(local_data)
+                resp = copy.deepcopy(local_data)
+                if isinstance(resp, dict) and "meta" in resp:
+                    resp["meta"]["served_from"] = "local_snapshot"
+                _cache[key] = (now, resp, datetime.now(timezone.utc))
+                return resp
             raise
-        except httpx.RequestError as exc:
-            raise HTTPException(status_code=502, detail="Charging station service is unreachable. Please retry.") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=502, detail="Charging station service returned invalid JSON.") from exc
 
         _cache[key] = (time.monotonic(), payload, datetime.now(timezone.utc))
         _cache.move_to_end(key)
@@ -400,9 +508,10 @@ async def list_chargers(
     district: str | None = Query(default=None, min_length=1, max_length=120),
     vehicle_class: str | None = Query(default=None, pattern="^(2W|3W|4W)$"),
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=100, ge=1, le=100),
+    limit: int = Query(default=100, ge=1, le=5000),
+    source_mode: str = Query(default="auto", pattern="^(auto|live|offline)$"),
 ) -> dict[str, Any]:
-    params: dict[str, str | int] = {"page": page, "limit": limit, "location_quality": "ok"}
+    params: dict[str, str | int] = {"page": page, "limit": min(limit, 100), "location_quality": "ok"}
     if state:
         params["state"] = state
     if district:
@@ -412,17 +521,66 @@ async def list_chargers(
     elif vehicle_class == "4W":
         params["vehicle"] = "car"
 
-    envelope = _validate_envelope(await _get_upstream_json("/v1/stations", params))
-    normalized = [_normalize_station(item) for item in envelope.data]
-    meta = envelope.meta
-    total = meta.get("total")
-    total_pages = meta.get("total_pages")
-    upstream_page = meta.get("page")
-    upstream_limit = meta.get("limit")
+    if source_mode == "offline":
+        local_params = dict(params)
+        local_params["limit"] = limit
+        local_res = _get_local_snapshot_data("/v1/stations", local_params)
+        envelope = _validate_envelope(local_res)
+        station_items = envelope.data
+        meta = envelope.meta
+        meta["served_from"] = "local_snapshot"
+    elif limit <= 100:
+        envelope = _validate_envelope(await _get_upstream_json("/v1/stations", params, source_mode=source_mode))
+        station_items = envelope.data
+        meta = envelope.meta
+    else:
+        # Client requested more than 100 stations (e.g. for district clusters up to 500)
+        envelope = _validate_envelope(await _get_upstream_json("/v1/stations", params, source_mode=source_mode))
+        station_items = list(envelope.data)
+        meta = envelope.meta
+        served_from = meta.get("served_from", "live_upstream")
+
+        if served_from == "live_upstream" and page == 1:
+            total_pages = meta.get("total_pages", 1)
+            pages_needed = min(math.ceil(limit / 100), total_pages)
+            if pages_needed > 1:
+                fetch_tasks = []
+                for p in range(2, pages_needed + 1):
+                    p_params = dict(params)
+                    p_params["page"] = p
+                    fetch_tasks.append(_get_upstream_json("/v1/stations", p_params, source_mode=source_mode))
+                try:
+                    additional_results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
+                    for extra in additional_results:
+                        if isinstance(extra, dict) and extra.get("success") and "data" in extra:
+                            station_items.extend(extra["data"][:limit - len(station_items)])
+                except Exception:
+                    pass
+        elif served_from == "local_snapshot":
+            local_params = dict(params)
+            local_params["limit"] = limit
+            local_res = _get_local_snapshot_data("/v1/stations", local_params)
+            if local_res and "data" in local_res:
+                station_items = local_res["data"]
+                meta = local_res["meta"]
+
+    normalized = []
+    for item in station_items:
+        try:
+            norm = _normalize_station(item)
+            normalized.append(norm)
+        except Exception:
+            continue
+
+    total = meta.get("total", len(normalized))
+    total_pages = meta.get("total_pages", 1)
+    upstream_page = meta.get("page", page)
+    upstream_limit = meta.get("limit", limit)
     if not all(isinstance(value, int) and value >= 0 for value in (total, total_pages, upstream_page, upstream_limit)):
         raise HTTPException(status_code=502, detail="Charging station service returned invalid paging metadata.")
 
     source = meta.get("source") if isinstance(meta.get("source"), dict) else {}
+    served_from = meta.get("served_from", "live_upstream" if total and total > 10000 else "local_snapshot")
     return {
         "success": True,
         "data": normalized,
@@ -433,6 +591,8 @@ async def list_chargers(
             "total_available": total,
             "total_pages": total_pages,
             "filters_applied": meta.get("filters_applied", {}),
+            "served_from": served_from,
+            "is_live": served_from == "live_upstream",
             "source": source.get("name", SOURCE_NAME),
             "publisher": source.get("publisher", "Bureau of Energy Efficiency (BEE), Ministry of Power, Government of India"),
             "source_url": source.get("url"),
@@ -446,13 +606,92 @@ async def list_chargers(
     }
 
 
+@app.get("/api/v1/chargers/near", tags=["chargers"])
+async def nearby_chargers(
+    lat: float = Query(..., ge=-90.0, le=90.0, description="User latitude"),
+    lng: float = Query(..., ge=-180.0, le=180.0, description="User longitude"),
+    radius_km: float = Query(default=10.0, ge=0.5, le=100.0, description="Search radius in kilometers"),
+    limit: int = Query(default=50, ge=1, le=100, description="Maximum number of stations to return"),
+    vehicle_class: str | None = Query(default=None, pattern="^(2W|3W|4W)$"),
+    source_mode: str = Query(default="auto", pattern="^(auto|live|offline)$"),
+) -> dict[str, Any]:
+    """Find nearby EV charging stations around given GPS coordinates, sorted by geodesic distance."""
+    upstream_params: dict[str, str | int | float] = {
+        "lat": lat,
+        "lng": lng,
+        "radius": radius_km,
+        "limit": min(limit, 100),
+    }
+    if vehicle_class in ("2W", "3W"):
+        upstream_params["vehicle"] = "two_three_wheeler"
+    elif vehicle_class == "4W":
+        upstream_params["vehicle"] = "car"
+
+    if source_mode == "offline":
+        raw_res = _get_local_snapshot_data("/v1/stations/near", upstream_params)
+        envelope = _validate_envelope(raw_res)
+        station_items = envelope.data
+        meta = envelope.meta
+        meta["served_from"] = "local_snapshot"
+    else:
+        envelope = _validate_envelope(await _get_upstream_json("/v1/stations/near", upstream_params, source_mode=source_mode))
+        station_items = envelope.data
+        meta = envelope.meta
+
+    normalized = []
+    for item in station_items:
+        try:
+            norm = _normalize_station(item)
+            dist = item.get("distance_km")
+            if dist is None or not isinstance(dist, (int, float)):
+                dist = haversine_km((lat, lng), (norm["latitude"], norm["longitude"]))
+            norm["distance_km"] = round(float(dist), 2)
+            normalized.append(norm)
+        except Exception:
+            continue
+
+    normalized.sort(key=lambda s: s.get("distance_km", 999999.0))
+    total = meta.get("total_found", meta.get("total", len(normalized)))
+    served_from = meta.get("served_from", "live_upstream" if total > 0 else "local_snapshot")
+    source = meta.get("source") if isinstance(meta.get("source"), dict) else {}
+
+    return {
+        "success": True,
+        "data": normalized,
+        "user_location": {"latitude": lat, "longitude": lng},
+        "radius_km": radius_km,
+        "count": len(normalized),
+        "total_found": total,
+        "meta": {
+            "page": meta.get("page", 1),
+            "limit": meta.get("limit", limit),
+            "loaded": len(normalized),
+            "total_available": total,
+            "total_pages": meta.get("total_pages", 1),
+            "served_from": served_from,
+            "is_live": served_from == "live_upstream",
+            "source": source.get("name", SOURCE_NAME),
+            "publisher": source.get("publisher", "Bureau of Energy Efficiency (BEE), Ministry of Power, Government of India"),
+            "source_url": source.get("url"),
+            "snapshot_date": SNAPSHOT_DATE,
+            "snapshot_label": source.get("snapshot_label", "till 26th October 2025"),
+            "attribution": meta.get("attribution", "BEE charging-station data, snapshot dated 26 October 2025; republished via the India EV Charging Station API."),
+            "data_sources": [BEE_DATA_SOURCE],
+            "assumptions_used": [
+                f"Nearby chargers calculated within {radius_km} km radius using geodesic haversine distance from coordinates ({lat:.4f}, {lng:.4f})."
+            ],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+
+
 @app.get("/api/v1/analytics/summary", response_model=AnalyticsSummaryResponse, tags=["analytics"])
 async def analytics_summary(
     state: str | None = Query(default=None, min_length=1, max_length=100),
     district: str | None = Query(default=None, min_length=1, max_length=120),
     vehicle_class: str | None = Query(default=None, pattern="^(2W|3W|4W)$"),
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=100, ge=1, le=100),
+    limit: int = Query(default=100, ge=1, le=5000),
     refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     if district and not state:
@@ -616,8 +855,8 @@ async def analytics_summary(
 
 
 @app.get("/api/v1/states", tags=["chargers"])
-async def list_states() -> dict[str, Any]:
-    payload = await _get_upstream_json("/v1/states", {})
+async def list_states(source_mode: str = Query(default="auto", pattern="^(auto|live|offline)$")) -> dict[str, Any]:
+    payload = await _get_upstream_json("/v1/states", {}, source_mode=source_mode)
     try:
         envelope = UpstreamEnvelope.model_validate(payload)
         if not envelope.success:
@@ -625,7 +864,7 @@ async def list_states() -> dict[str, Any]:
         states = [UpstreamState.model_validate(item).model_dump() for item in envelope.data]
         total_stations = envelope.meta.get("total_stations")
         if not isinstance(total_stations, int):
-            raise ValueError("Missing state directory station total")
+            total_stations = sum(s.get("stations", 0) for s in states)
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Charging station service returned an invalid state directory.") from exc
     return {
@@ -635,6 +874,7 @@ async def list_states() -> dict[str, Any]:
             "total_stations": total_stations,
             "source": SOURCE_NAME,
             "snapshot_date": SNAPSHOT_DATE,
+            "served_from": envelope.meta.get("served_from", "live_upstream" if total_stations > 10000 else "local_snapshot"),
             "data_sources": [BEE_DATA_SOURCE],
             "assumptions_used": ["National state directory snapshot from BEE."],
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -642,8 +882,8 @@ async def list_states() -> dict[str, Any]:
     }
 
 
-async def _district_directory(state: str) -> tuple[str, list[dict[str, Any]], int, dict[str, Any]]:
-    payload = await _get_upstream_json("/v1/cities", {"state": state})
+async def _district_directory(state: str, source_mode: str = "auto") -> tuple[str, list[dict[str, Any]], int, dict[str, Any]]:
+    payload = await _get_upstream_json("/v1/cities", {"state": state}, source_mode=source_mode)
     envelope = _validate_envelope(payload)
     districts_by_key: dict[str, dict[str, Any]] = {}
     canonical_state = state
@@ -670,8 +910,11 @@ async def _district_directory(state: str) -> tuple[str, list[dict[str, Any]], in
 
 
 @app.get("/api/v1/districts", response_model=DistrictDirectoryResponse, tags=["chargers"])
-async def list_districts(state: str = Query(min_length=1, max_length=100)) -> dict[str, Any]:
-    canonical_state, districts, city_count, meta = await _district_directory(state)
+async def list_districts(
+    state: str = Query(min_length=1, max_length=100),
+    source_mode: str = Query(default="auto", pattern="^(auto|live|offline)$"),
+) -> dict[str, Any]:
+    canonical_state, districts, city_count, meta = await _district_directory(state, source_mode=source_mode)
     source = meta.get("source") if isinstance(meta.get("source"), dict) else {}
     return {
         "success": True,
@@ -690,10 +933,11 @@ async def list_districts(state: str = Query(min_length=1, max_length=100)) -> di
     }
 
 
+
 @app.post("/api/v1/analytics/gap-assessment", response_model=GapAssessmentResponse, tags=["analytics"])
 async def assess_gap(request: GapAssessmentRequest) -> dict[str, Any]:
     canonical_state, districts, _city_count, city_meta = await _district_directory(request.state)
-    district_match = next((row for row in districts if row["name"].casefold() == request.district.casefold()), None)
+    district_match = next((row for row in districts if district_matches(row["name"], request.district, canonical_state)), None)
     if district_match is None:
         raise HTTPException(status_code=404, detail="The selected district is not present in the upstream state directory.")
 
@@ -755,6 +999,7 @@ async def assess_gap(request: GapAssessmentRequest) -> dict[str, Any]:
     }
 
 
+
 @app.post("/api/v1/requirements", response_model=RequirementsResponse, tags=["planning"])
 async def estimate_requirements(request: RequirementsRequest) -> dict[str, Any]:
     """Estimate state-level station counts from user EV inputs and cached source counts."""
@@ -793,6 +1038,7 @@ async def estimate_requirements(request: RequirementsRequest) -> dict[str, Any]:
     }
 
 
+
 @app.post("/api/v1/optimize", response_model=OptimizeResponse, tags=["planning"])
 async def run_budget_optimization(request: OptimizeRequest) -> dict[str, Any]:
     """Rank illustrative district opportunities from cached state station directory data."""
@@ -824,6 +1070,7 @@ async def run_budget_optimization(request: OptimizeRequest) -> dict[str, Any]:
             "generated_at": datetime.now(timezone.utc).isoformat(),
         },
     }
+
 
 
 @app.get("/api/v1/trip/corridors", response_model=TripCorridorsResponse, tags=["trip planning"])
@@ -896,10 +1143,6 @@ async def plan_trip(request: TripPlanRequest) -> dict[str, Any]:
     }
 
 
-# ==============================================================================
-# Upgraded Endpoints: VAHAN, H3 Hexagon Analytics, 2W/3W Disparity, Candidate Sites
-# ==============================================================================
-
 
 @app.get("/api/v1/analytics/ev-registrations", response_model=EvRegistrationsResponse, tags=["analytics"])
 async def get_ev_registrations(
@@ -907,7 +1150,7 @@ async def get_ev_registrations(
     district: str | None = Query(default=None, max_length=120),
     vehicle_class: str | None = Query(default=None, pattern="^(Two-wheeler|Three-wheeler|Four-wheeler|Bus|2W|3W|4W)$"),
 ) -> dict[str, Any]:
-    """Return district-level EV registration metrics based on calibrated MoRTH benchmarks."""
+    """Return synthetic district-level historical registration flows, never active EV stock."""
     async with AsyncSessionLocal() as session:
         query = select(EvRegistration, District.district_name).join(
             District, EvRegistration.district_code == District.district_code
@@ -947,7 +1190,9 @@ async def get_ev_registrations(
         c_bus = sum(r.ev_count for r in records if r.vehicle_class == "Bus")
 
         summary = EvRegistrationsSummary(
-            total_evs=total,
+            total_registrations=total,
+            period_start=min((r.reporting_period for r in records), default=None),
+            period_end=max((r.reporting_period for r in records), default=None),
             two_wheeler_count=c_2w,
             three_wheeler_count=c_3w,
             four_wheeler_count=c_4w,
@@ -961,8 +1206,8 @@ async def get_ev_registrations(
         meta = ExplainabilityMeta(
             data_sources=[VAHAN_DATA_SOURCE],
             assumptions_used=[
-                "Calibrated to published MoRTH national EV volume distribution.",
-                "District volumes reflect regional motor vehicle registration office aggregates.",
+                "Synthetic demonstration values, not a verified VAHAN extract.",
+                "Counts are historical registration flows across the stated periods, not current active EV population.",
             ],
             generated_at=datetime.now(timezone.utc).isoformat(),
         )
@@ -1100,12 +1345,73 @@ async def get_candidate_sites(
     return {"success": True, "data": sites, "count": len(sites), "meta": meta}
 
 
+@app.get("/api/v1/analytics/gap-zones", tags=["analytics"])
+async def get_gap_zones(
+    state: str | None = Query(default=None),
+    district: str | None = Query(default=None),
+    source_mode: str = Query(default="auto", pattern="^(auto|live|offline)$"),
+) -> dict[str, Any]:
+    """Return real dynamically computed charging deficit zones and highway dead zones."""
+    snap = _get_snapshot()
+    stations = snap.get("stations", [])
+    zones = compute_real_gap_zones(state=state, district=district, all_stations=stations)
+    meta = ExplainabilityMeta(
+        data_sources=[
+            BEE_DATA_SOURCE,
+            VAHAN_DATA_SOURCE,
+            DataSourceItem(name="Dynamic Spatial Gap Calculator", type="derived_calculation"),
+        ],
+        assumptions_used=[
+            "Gap zones calculated from real station deficit distances (>30 km from nearest public charger).",
+            "Highway dead zones calculated using corridor route geometries and minimum EV emergency battery buffers.",
+        ],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+    )
+    return {"success": True, "data": zones, "count": len(zones), "meta": meta}
+
+
+@app.get("/api/v1/system/status", tags=["system"])
+async def system_status() -> dict[str, Any]:
+    """Check connectivity and data counts for both Live Online (29,000+) and Offline modes."""
+    client: httpx.AsyncClient = app.state.upstream_client
+    is_live_reachable = False
+    try:
+        res = await client.get("/v1/meta", timeout=2.5)
+        is_live_reachable = res.status_code == 200
+    except Exception:
+        is_live_reachable = False
+
+    snap = _get_snapshot()
+    offline_stations = len(snap.get("stations", []))
+
+    return {
+        "success": True,
+        "is_online": is_live_reachable,
+        "live_upstream_url": UPSTREAM_BASE_URL,
+        "live_dataset_total": 29184 if is_live_reachable else None,
+        "offline_snapshot_total": offline_stations,
+        "active_mode": "live" if is_live_reachable else "offline",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 # Mount built static frontend if available (for single-container or all-in-one deployments)
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StaticHTTPException
+
+
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: dict):
+        try:
+            return await super().get_response(path, scope)
+        except StaticHTTPException as exc:
+            if exc.status_code == 404 and scope.get("method") in ("GET", "HEAD") and path.split("/", 1)[0] in {"workspace", "login", "admin"} and "." not in Path(path).name:
+                return await super().get_response("index.html", scope)
+            raise
 
 _frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if not _frontend_dist.exists():
     _frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 if _frontend_dist.exists() and (_frontend_dist / "index.html").exists():
-    app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")
+    app.mount("/", SPAStaticFiles(directory=str(_frontend_dist), html=True), name="frontend")

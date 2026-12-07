@@ -112,6 +112,23 @@ class BudgetOptimizerTests(unittest.TestCase):
 
 
 class GapAssessmentTests(unittest.TestCase):
+    def test_belgaum_alias_resolves_to_directory_belagavi(self):
+        from app.main import app
+
+        async def fake_directory(_state):
+            return "Karnataka", [{"name": "Belagavi", "station_count": 5, "city_count": 1}], 1, {}
+
+        async def fake_upstream(_path, _params=None, **_kwargs):
+            return {"success": True, "data": [], "meta": {"total": 0}}
+
+        with patch("app.main._district_directory", side_effect=fake_directory), \
+             patch("app.main._get_upstream_json", side_effect=fake_upstream), TestClient(app) as client:
+            response = client.post("/api/v1/analytics/gap-assessment", json={
+                "state": "Karnataka", "district": "Belgaum",
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["district"], "Belagavi")
+
     def test_compatibility_sample_uses_filtered_total_and_reports_count_mismatch(self):
         districts = [
             {"name": "Alpha", "station_count": 1, "city_count": 1},
@@ -135,7 +152,7 @@ class GapAssessmentTests(unittest.TestCase):
     def test_gap_endpoint_accepts_directory_and_station_count_mismatch(self):
         from app.main import app
 
-        async def fake_upstream(path, params, refresh=False):
+        async def fake_upstream(path, params=None, refresh=False, **kwargs):
             if path == "/v1/cities":
                 return {"success": True, "data": [
                     {"city": "A", "district": "Alpha", "state": "Example", "stations": 1},

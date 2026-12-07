@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>{{ project.name | default('Belagavi EV Infrastructure 2030') }} - Infrastructure Planning Report</title>
+<style>
+@page { size: A4; margin: 14mm 16mm 14mm 16mm; }
+* { box-sizing: border-box; }
+html, body { margin:0; padding:0; color:#17352f; font-family: Lato, 'DejaVu Sans', sans-serif; font-size:10pt; line-height:1.36; }
+body { background: white; }
+.page { height:260mm; min-height:260mm; page-break-after:always; display:block; position:relative; }
+.page:last-child { page-break-after:auto; }
+.topline { height:5px; background:#0d705b; margin:0 0 17px; }
+.mast { display:flex; justify-content:space-between; align-items:center; padding:0 0 11px; border-bottom:1px solid #d6e1dd; }
+.brand { font-weight:900; font-size:13px; letter-spacing:.9px; color:#104a3e; }
+.brand .plus { display:inline-block; background:#0f735d; color:white; border-radius:4px; width:23px; height:23px; line-height:23px; text-align:center; margin-right:8px; font-size:18px; vertical-align:middle; }
+.subbrand { font-size:9px; letter-spacing:.6px; color:#6a837a; }
+.tag { padding:5px 10px; border:1px solid #c1dacf; background:#f0f8f4; color:#216c57; border-radius:4px; letter-spacing:.5px; font-size:8px; font-weight:900; }
+.eyebrow { color:#0f705b; font-size:9px; font-weight:900; letter-spacing:1.6px; text-transform:uppercase; margin-top:21px; }
+h1 { font-size:30px; line-height:1.10; margin:8px 0 13px; font-weight:900; color:#123d32; }
+h2 { font-size:21px; line-height:1.12; margin:7px 0 9px; font-weight:900; color:#123d32; }
+h3 { font-size:12.5px; margin:16px 0 8px; font-weight:900; color:#204b40; }
+p { margin:5px 0 10px; }
+.lead { color:#526e63; font-size:12px; max-width:88%; line-height:1.55; }
+.note { font-size:9px; color:#627e73; }
+.pill { color:#9a6423; background:#fff7e9; border:1px solid #e4d4ac; border-radius:3px; padding:4px 8px; font-size:9px; font-weight:800; }
+.accent-rule { height:2px; background:#0f705b; margin:17px 0; }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+.grid-3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:9px; }
+.kpi { border:1px solid #dce8e2; border-radius:7px; padding:13px; background:#f9fbfa; min-height:67px; }
+.kpi .klabel { font-size:9px; color:#627d72; font-weight:700; }
+.kpi .kvalue { margin-top:7px; font-size:17px; color:#183e34; font-weight:900; }
+.kpi .ksub { font-size:8.3px; color:#8aa096; margin-top:3px; }
+.kvalue.pending { font-size:11px; color:#99713b; }
+.callout { background:#eaf5ef; border-left:3px solid #0f705b; padding:11px 14px; font-size:10px; border-radius:0 5px 5px 0; }
+.box { border:1px solid #d6e5dd; border-radius:7px; padding:12px 14px; }
+.muted { color:#687e74; }
+.table { width:100%; border-collapse:collapse; font-size:9.2px; }
+.table th { padding:9px 8px; background:#e9f2ed; color:#244e42; text-align:left; font-weight:900; border-bottom:1px solid #ceded6; }
+.table td { padding:9px 8px; border-bottom:1px solid #e4ebe7; vertical-align:top; }
+.table tbody tr:nth-child(even) { background:#fbfcfb; }
+.table .small { font-size:8px; color:#63786f; }
+.section { margin:13px 0 0; }
+.frame { width:100%; border:1px dashed #9db9ac; border-radius:7px; min-height:116px; background:repeating-linear-gradient(0deg,#f6faf7,#f6faf7 23px,#f1f6f3 24px); position:relative; }
+.frame.map { min-height:186px; background:linear-gradient(120deg,#f6f9f7,#eaf1ed); }
+.frame .frame-content { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; color:#638174; gap:6px; }
+.frame .frame-content strong { font-size:12px; color:#3e6f5d; }
+.frame .frame-content span { font-size:9px; max-width:75%; }
+.chart-frame { min-height:154px; }
+.map-image { max-width:100%; max-height:186px; object-fit:contain; display:block; margin:0 auto; }
+.chart-image { max-width:100%; max-height:154px; object-fit:contain; display:block; margin:0 auto; }
+.pagefooter { position:absolute; bottom:0; left:0; right:0; margin-top:0; padding-top:12px; border-top:1px solid #dce6e1; display:flex; justify-content:space-between; gap:10px; align-items:center; font-size:8.1px; color:#779086; }
+.pagenum { font-weight:900; color:#235846; }
+.steps { display:flex; gap:7px; margin:6px 0 10px; }
+.step { flex:1; background:#eef5f0; padding:9px 5px; text-align:center; border-radius:5px; font-size:9px; font-weight:800; color:#356454; }
+.steps .step:nth-child(2) { background:#e7f0f6; color:#356179; }
+.steps .step:nth-child(3) { background:#f7f1e6; color:#947034; }
+.lines { height:46px; background:repeating-linear-gradient(to bottom,transparent 0,transparent 20px,#d8e4df 21px,#d8e4df 22px); }
+.smallcaps { color:#72877e; text-transform:uppercase; letter-spacing:.8px; font-size:8.4px; font-weight:900; }
+.mini { font-size:9px; }
+.big-number { font-size:30px; font-weight:900; color:#0e6a55; }
+.box-title { text-transform:uppercase; letter-spacing:1px; color:#426356; font-size:8px; font-weight:900; }
+.sources { font-size:8.5px; line-height:1.65; }
+blockquote { margin:0; padding:8px 12px; background:#f6f9f7; color:#4c6b5e; border-left:3px solid #b1cec0; }
+.badge-row { display:flex; gap:8px; align-items:center; }
+/* Printed HTML is deliberately five fixed pages. Extend only with separately numbered annexures. */
+</style>
+</head>
+<body>
+<!-- PAGE 1 -->
+<section class="page">
+ <div class="topline"></div>
+ <div class="mast"><div class="brand"><span class="plus">+</span>EV INFRA MAP INDIA<div class="subbrand" style="margin-left:31px">INFRASTRUCTURE INTELLIGENCE & PLANNING</div></div><span class="tag">PLANNING REPORT · DRAFT</span></div>
+ <div class="eyebrow">01 / Executive summary</div>
+ <h1>{{ project.name | default('Belagavi EV Infrastructure 2030') }}</h1>
+ <p class="lead">Regional electric vehicle charging infrastructure assessment and proposed deployment programme for {{ project.region | default('Belagavi District, Karnataka') }}.</p>
+ <div class="accent-rule"></div>
+ <div class="grid-3">
+   <div class="kpi"><div class="klabel">Study geography</div><div class="kvalue" style="font-size:14px">{{ project.region | default('Belagavi District') }}</div><div class="ksub">Administrative boundary</div></div>
+   <div class="kpi"><div class="klabel">Budget ceiling</div><div class="kvalue">{{ project.budget | default('₹5.00 Cr') }}</div><div class="ksub">Planning assumption</div></div>
+   <div class="kpi"><div class="klabel">Target year</div><div class="kvalue">{{ project.target_year | default('2030') }}</div><div class="ksub">Infrastructure horizon</div></div>
+ </div>
+ <h3>Purpose of this assessment</h3>
+ <p>Identify geographical charging gaps, estimate future public charging demand, select technically plausible installation locations and present a budget-constrained deployment recommendation supported by traceable data.</p>
+ <h3>Key planning findings</h3>
+ <div class="grid">
+   <div class="kpi"><div class="klabel">Verified existing charging points</div><div class="kvalue pending">{{ metrics.existing_points | default('Awaiting verified inventory') }}</div></div>
+   <div class="kpi"><div class="klabel">Projected EV demand by 2030</div><div class="kvalue pending">{{ metrics.future_demand | default('Awaiting VAHAN analysis') }}</div></div>
+   <div class="kpi"><div class="klabel">Candidate sites shortlisted</div><div class="kvalue pending">{{ metrics.shortlisted_sites | default('Not shortlisted') }}</div></div>
+   <div class="kpi"><div class="klabel">Estimated deployment cost</div><div class="kvalue pending">{{ metrics.capex | default('Pending detailed costing') }}</div></div>
+ </div>
+ <h3>Executive recommendation</h3>
+ <div class="callout">{{ executive_recommendation | default('Recommendation to be generated only after verification of registration data, charger inventory, road accessibility, site screening, and budget assumptions. No site approval is implied by this template.') }}</div>
+ <div class="section grid">
+   <div class="box"><div class="box-title">Prepared by</div><p>{{ officer.name | default('[Authorized planning officer]') }}</p><span class="note">{{ officer.department | default('[Department / Organization]') }}</span></div>
+   <div class="box"><div class="box-title">Document metadata</div><p>Project reference: {{ project.code | default('EV-KA-BGM-2030') }}</p><span class="note">Issue date: {{ meta.issue_date | default('[Generated date]') }} · Version: {{ meta.version | default('Draft v1.0') }}</span></div>
+ </div>
+ <div class="pagefooter"><span>Draft for planning review · Not a government approval or certified feasibility study</span><span class="pagenum">01 / 05</span></div>
+</section>
+<!-- PAGE 2 -->
+<section class="page">
+ <div class="topline"></div><div class="mast"><div class="brand"><span class="plus">+</span>EV INFRA MAP INDIA</div><span class="tag">DATA & INFRASTRUCTURE</span></div>
+ <div class="eyebrow">02 / EV data and charging assessment</div>
+ <h2>Current landscape & future demand</h2>
+ <p class="note">Registration and charger counts must have a source, data-as-of date and boundary definition. Annual new registrations are not the same as an active vehicle fleet.</p>
+ <div class="grid-3">
+  <div class="kpi"><div class="klabel">VAHAN coverage</div><div class="kvalue pending">{{ metrics.vahan_status | default('Import pending') }}</div></div>
+  <div class="kpi"><div class="klabel">Charger inventory</div><div class="kvalue pending">{{ metrics.charger_status | default('Validation pending') }}</div></div>
+  <div class="kpi"><div class="klabel">Demand gap</div><div class="kvalue pending">{{ metrics.demand_gap | default('Analysis pending') }}</div></div>
+ </div>
+ <h3>EV registration trend</h3>
+ {% if charts.registrations %}<img class="chart-image" src="{{ charts.registrations }}" alt="EV registration trend"/>{% else %}<div class="frame chart-frame"><div class="frame-content"><strong>VAHAN registration trend chart</strong><span>Insert verified annual registrations by vehicle category and RTO with source date</span></div></div>{% endif %}
+ <div class="section grid">
+  <div><h3>Existing network</h3>
+  {% if charts.charger_mix %}<img class="chart-image" src="{{ charts.charger_mix }}" alt="Existing charger mix"/>{% else %}<div class="frame" style="min-height:115px"><div class="frame-content"><strong>Charging inventory distribution</strong><span>AC / DC · points vs. stations · validated status</span></div></div>{% endif %}
+  </div>
+  <div><h3>Demand forecast</h3>
+  {% if charts.forecast %}<img class="chart-image" src="{{ charts.forecast }}" alt="Demand forecast"/>{% else %}<div class="frame" style="min-height:115px"><div class="frame-content"><strong>Forecast 2026–2030</strong><span>Low / base / high cases with method and uncertainty</span></div></div>{% endif %}
+  </div>
+ </div>
+ <h3>Primary gap observation</h3>
+ <div class="callout">{{ findings.gap_summary | default('[Replace with validated differences between forecast charging demand, existing effective capacity and spatial access, specifying uncertainty and regions not covered by the data.]') }}</div>
+ <div class="section mini"><strong>Data notes:</strong> VAHAN extract: {{ sources.vahan | default('[Source / extraction date / filters / RTO mapping]') }}. Charging inventory: {{ sources.chargers | default('[Source / snapshot date / deduplication method]') }}.</div>
+ <div class="pagefooter"><span>All counts and charts must be derived from saved, traceable data snapshots</span><span class="pagenum">02 / 05</span></div>
+</section>
+<!-- PAGE 3 -->
+<section class="page">
+ <div class="topline"></div><div class="mast"><div class="brand"><span class="plus">+</span>EV INFRA MAP INDIA</div><span class="tag">SITE RECOMMENDATIONS</span></div>
+ <div class="eyebrow">03 / Geographic recommendations</div>
+ <h2>Where should charging points be installed?</h2>
+ <p class="note">Shortlisted sites are planning candidates, not approved installations. Exact coordinates and land/grid checks must be verified before sanction.</p>
+ <h3>Location map</h3>
+ {% if maps.candidates %}<img class="map-image" src="{{ maps.candidates }}" alt="Candidate sites map"/>{% else %}<div class="frame map"><div class="frame-content"><strong>GIS export placeholder</strong><span>District boundary · existing stations · underserved cells · shortlisted sites · roads · legend · scale · source attribution</span><span>Insert a georeferenced map captured from the actual planning workspace.</span></div></div>{% endif %}
+ <h3>Priority candidate register</h3>
+ <table class="table">
+  <thead><tr><th style="width:15%">Site ID</th><th style="width:30%">Area / precise location</th><th style="width:20%">Configuration</th><th style="width:17%">Cost (INR)</th><th style="width:18%">Feasibility</th></tr></thead>
+  <tbody>
+  {% if sites %}{% for site in sites[:4] %}<tr><td>{{ site.id }}</td><td>{{ site.area }}<div class="small">{{ site.coordinates | default('Verification pending') }}</div></td><td>{{ site.charger_mix }}</td><td>{{ site.cost }}</td><td>{{ site.feasibility }}</td></tr>{% endfor %}{% else %}
+   <tr><td>01</td><td>[Verified site / coordinates]</td><td>[Type × quantity]</td><td>[Estimate]</td><td>Pending review</td></tr>
+   <tr><td>02</td><td>[Verified site / coordinates]</td><td>[Type × quantity]</td><td>[Estimate]</td><td>Pending review</td></tr>
+   <tr><td>03</td><td>[Verified site / coordinates]</td><td>[Type × quantity]</td><td>[Estimate]</td><td>Pending review</td></tr>
+  {% endif %}
+  </tbody>
+ </table>
+ <div class="section grid">
+  <div class="box"><div class="box-title">Location selection basis</div><p class="mini">Demand concentration, unserved coverage, road access, charger compatibility, electrical feasibility and siting constraints.</p></div>
+  <div class="box"><div class="box-title">Required verification</div><p class="mini">Land rights, safety/accessibility, grid connection availability, exact coordinates, site survey and any mandatory permissions.</p></div>
+ </div>
+ <div class="section callout">{{ findings.site_summary | default('Each candidate should provide an explainable ranking, marginal demand served and an editable justification. Add further sites to a separately numbered site annexure if needed.') }}</div>
+ <div class="pagefooter"><span>Location recommendations are provisional until verified by authorized stakeholders</span><span class="pagenum">03 / 05</span></div>
+</section>
+<!-- PAGE 4 -->
+<section class="page">
+ <div class="topline"></div><div class="mast"><div class="brand"><span class="plus">+</span>EV INFRA MAP INDIA</div><span class="tag">FINANCIAL FEASIBILITY</span></div>
+ <div class="eyebrow">04 / Budget and impact</div>
+ <h2>Deployment cost & expected benefit</h2>
+ <div class="grid">
+  <div class="kpi"><div class="klabel">Approved planning ceiling</div><div class="kvalue">{{ project.budget | default('₹5.00 Cr') }}</div></div>
+  <div class="kpi"><div class="klabel">Estimated investment / CAPEX</div><div class="kvalue pending">{{ metrics.capex | default('Requires itemized BOQ') }}</div></div>
+ </div>
+ <h3>Budget breakdown</h3>
+ <table class="table">
+  <thead><tr><th>Cost component</th><th>Basis</th><th style="text-align:right">Estimated INR</th></tr></thead>
+  <tbody>
+   <tr><td>Charging equipment</td><td>Model, power rating, quantity</td><td style="text-align:right">{{ budget.equipment | default('[Calculate]') }}</td></tr>
+   <tr><td>Grid connection & electrical works</td><td>Connection, cables, transformer (if needed)</td><td style="text-align:right">{{ budget.electrical | default('[Calculate]') }}</td></tr>
+   <tr><td>Civil works & access</td><td>Foundation, parking, shelter, signage</td><td style="text-align:right">{{ budget.civil | default('[Calculate]') }}</td></tr>
+   <tr><td>Land, permits & commissioning</td><td>Site-specific requirements</td><td style="text-align:right">{{ budget.land | default('[Calculate]') }}</td></tr>
+   <tr><td>Contingency & taxes (as applicable)</td><td>Explicit, non-duplicated allowance</td><td style="text-align:right">{{ budget.other | default('[Calculate]') }}</td></tr>
+   <tr><td><strong>Total project CAPEX</strong></td><td><strong>Must remain ≤ budget or flag overrun</strong></td><td style="text-align:right"><strong>{{ metrics.capex | default('[Calculate]') }}</strong></td></tr>
+  </tbody>
+ </table>
+ <p class="note">Annual operating expenditure (electricity, maintenance, connectivity, staff and recurring land costs) is calculated separately: <strong>{{ budget.annual_opex | default('[Annual OPEX pending]') }}</strong>. Cost sources and dates must accompany line items.</p>
+ <h3>Before-and-after outcome</h3>
+ <table class="table">
+  <thead><tr><th>Planning indicator</th><th>Baseline</th><th>After proposed sites</th></tr></thead>
+  <tbody>
+   <tr><td>Available public charging points</td><td>{{ impact.points_before | default('[Verified count]') }}</td><td>{{ impact.points_after | default('[Forecast]') }}</td></tr>
+   <tr><td>Demand-weighted geographical access</td><td>{{ impact.access_before | default('[Calculate]') }}</td><td>{{ impact.access_after | default('[Calculate]') }}</td></tr>
+   <tr><td>Unmet public charging demand (kWh/day)</td><td>{{ impact.gap_before | default('[Calculate]') }}</td><td>{{ impact.gap_after | default('[Calculate]') }}</td></tr>
+   <tr><td>Site-capacity constraint assessment</td><td>{{ impact.capacity_before | default('Incomplete') }}</td><td>{{ impact.capacity_after | default('Pending') }}</td></tr>
+  </tbody>
+ </table>
+ <div class="section callout">{{ findings.impact_summary | default('Report quantified improvement only after a reproducible spatial and energy-demand analysis. Do not equate the number of chargers with accessibility or completed government approvals.') }}</div>
+ <div class="pagefooter"><span>Estimates are provisional and should include unit costs, assumptions and scenario version</span><span class="pagenum">04 / 05</span></div>
+</section>
+<!-- PAGE 5 -->
+<section class="page">
+ <div class="topline"></div><div class="mast"><div class="brand"><span class="plus">+</span>EV INFRA MAP INDIA</div><span class="tag">RECOMMENDATIONS</span></div>
+ <div class="eyebrow">05 / Implementation and oversight</div>
+ <h2>Action plan & officer observations</h2>
+ <h3>Recommended implementation sequence</h3>
+ <div class="steps"><div class="step">01<br/>Verify data</div><div class="step">02<br/>Survey sites</div><div class="step">03<br/>Approve budget</div><div class="step">04<br/>Procure & install</div></div>
+ <table class="table">
+  <thead><tr><th style="width:16%">Priority</th><th>Proposed action</th><th style="width:25%">Responsible stakeholder</th></tr></thead>
+  <tbody>
+   <tr><td>High</td><td>Validate VAHAN region/RTO mapping and existing charger inventory</td><td>Planning & data team</td></tr>
+   <tr><td>High</td><td>Conduct land, safety and electrical feasibility surveys for shortlisted sites</td><td>Relevant authorities</td></tr>
+   <tr><td>High</td><td>Validate site-level unit costs, bill of quantities and contingency</td><td>Project finance team</td></tr>
+   <tr><td>Next</td><td>Review deployment portfolio and determine approval pathway</td><td>Authorized decision-makers</td></tr>
+  </tbody>
+ </table>
+ <h3>Planning officer's observations</h3>
+ <div class="box"><p>{{ officer.remarks | default('[Officer observations, local constraints, trade-offs, and reasons for recommended approvals or revisions.]') }}</p><div class="lines"></div></div>
+ <h3>Methodology, data provenance & limitations</h3>
+ <div class="box mini"><strong>Data sources:</strong> {{ sources.summary | default('[VAHAN extract and date; charger sources; GIS boundary and road network; equipment cost sources and dates]') }}<br/>
+ <strong>Analytical method:</strong> {{ findings.methodology | default('[Vehicle-category demand model; forecast approach; site scoring and portfolio optimization; validation baseline]') }}<br/>
+ <strong>Known limitations:</strong> {{ findings.limitations | default('[Grid capacity unavailable; sampling gaps; incomplete charger status; modeled demand uncertainty; preliminary siting]') }}<br/>
+ <strong>Report snapshot:</strong> {{ meta.snapshot | default('[Dataset hash, scenario ID, timestamp, version]') }}</div>
+ <div class="section grid">
+  <div class="box"><div class="box-title">Prepared by</div><p>{{ officer.name | default('[Officer / designation]') }}</p><div class="lines" style="height:25px"></div><span class="note">Sign/approval only after formal authorization</span></div>
+  <div class="box"><div class="box-title">Review status</div><p>{{ meta.review_status | default('DRAFT — NOT SUBMITTED') }}</p><span class="note">Sharing or approval managed outside this document unless explicitly configured</span></div>
+ </div>
+ <div class="pagefooter"><span>Internal planning template · Private only when platform authorization and storage are correctly configured</span><span class="pagenum">05 / 05</span></div>
+</section>
+</body>
+</html>

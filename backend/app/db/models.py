@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -155,3 +156,203 @@ class OptimizerRun(Base):
     estimated_new_chargers = Column(Integer, nullable=False)
     estimated_coverage_gain = Column(Float, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+# Private planning tables. Added by the additive Phase 1 migration.
+class Officer(Base):
+    __tablename__ = "officers"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    firebase_uid = Column(String(128), nullable=False, unique=True, index=True)
+    email = Column(String(320), nullable=False)
+    name = Column(String(200), nullable=False)
+    organization = Column(String(200), nullable=True)
+    designation = Column(String(200), nullable=True)
+    role = Column(String(32), nullable=False, default="planning_officer")
+    approval_status = Column(String(32), nullable=False, default="pending")
+    is_active = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    approved_by = Column(Integer, ForeignKey("officers.id"), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_code = Column(String(40), nullable=False, unique=True, index=True)
+    name = Column(String(200), nullable=False)
+    geography_type = Column(String(32), nullable=False)
+    state = Column(String(100), nullable=False)
+    district = Column(String(120), nullable=True)
+    geography_reference = Column(String(200), nullable=True)
+    objective = Column(Text, nullable=False)
+    target_year = Column(Integer, nullable=False)
+    budget_paise = Column(BigInteger, nullable=False)
+    status = Column(String(32), nullable=False, default="planning")
+    owner_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False, index=True)
+    revision = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False, index=True)
+    project_role = Column(String(32), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    assigned_by = Column(Integer, ForeignKey("officers.id"), nullable=False)
+    __table_args__ = (UniqueConstraint("project_id", "officer_id", name="uq_project_member"),)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    actor_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=True)
+    event_type = Column(String(64), nullable=False)
+    event_metadata = Column("metadata", JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+# Project-scoped aggregate registration datasets. These hold registration flow,
+# never a derived active vehicle stock.
+class VahanDataset(Base):
+    __tablename__ = "vahan_datasets"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    dataset_id = Column(String(100), nullable=False, unique=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    version_number = Column(Integer, nullable=False)
+    source_name = Column(String(240), nullable=False)
+    source_type = Column(String(40), nullable=False)
+    verification_status = Column(String(40), nullable=False)
+    data_type = Column(String(40), nullable=False, default="registration_flow")
+    state = Column(String(100), nullable=False)
+    district = Column(String(120), nullable=True)
+    date_start = Column(String(7), nullable=False)
+    date_end = Column(String(7), nullable=False)
+    extraction_date = Column(Date, nullable=True)
+    original_filename = Column(String(255), nullable=True)
+    content_sha256 = Column(String(64), nullable=False)
+    notes = Column(Text, nullable=True)
+    quality_summary = Column(JSON, nullable=False, default=dict)
+    created_by_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        UniqueConstraint("project_id", "version_number", name="uq_vahan_project_version"),
+        UniqueConstraint("project_id", "content_sha256", name="uq_vahan_project_checksum"),
+    )
+
+
+class VahanRegistration(Base):
+    __tablename__ = "vahan_registration_rows"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    dataset_id = Column(Integer, ForeignKey("vahan_datasets.id", ondelete="CASCADE"), nullable=False, index=True)
+    state = Column(String(100), nullable=False)
+    district = Column(String(120), nullable=False)
+    rto = Column(String(80), nullable=True)
+    year = Column(Integer, nullable=False)
+    month = Column(Integer, nullable=False)
+    vehicle_category = Column(String(40), nullable=False)
+    original_vehicle_category = Column(String(120), nullable=False)
+    fuel_type = Column(String(40), nullable=False)
+    original_fuel_type = Column(String(120), nullable=False)
+    registration_count = Column(Integer, nullable=False)
+    category_unknown = Column(Integer, nullable=False, default=0)
+
+
+class ProjectVahanSelection(Base):
+    __tablename__ = "project_vahan_selections"
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    dataset_id = Column(Integer, ForeignKey("vahan_datasets.id"), nullable=False)
+    selected_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    selected_by_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False)
+
+
+class ProjectGisAnalysis(Base):
+    __tablename__ = "project_gis_analyses"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    analysis_id = Column(String(100), nullable=False, unique=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    version_number = Column(Integer, nullable=False)
+    vahan_dataset_id = Column(String(100), nullable=True)
+    boundary_shape_id = Column(String(100), nullable=False)
+    boundary_source_version = Column(String(40), nullable=False)
+    charger_snapshot_date = Column(String(20), nullable=False)
+    osm_snapshot_at = Column(String(40), nullable=False)
+    algorithm_version = Column(String(40), nullable=False)
+    gap_weights = Column(JSON, nullable=False)
+    site_weights = Column(JSON, nullable=False)
+    boundary_geojson = Column(JSON, nullable=False)
+    source_metadata = Column(JSON, nullable=False)
+    summary = Column(JSON, nullable=False)
+    created_by_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (UniqueConstraint("project_id", "version_number", name="uq_project_gis_version"),)
+
+
+class ProjectGisCell(Base):
+    __tablename__ = "project_gis_cells"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    analysis_id = Column(Integer, ForeignKey("project_gis_analyses.id", ondelete="CASCADE"), nullable=False, index=True)
+    cell_id = Column(String(32), nullable=False)
+    center_lat = Column(Float, nullable=False)
+    center_lon = Column(Float, nullable=False)
+    geometry = Column(JSON, nullable=False)
+    existing_charger_count = Column(Integer, nullable=False)
+    nearest_charger_distance_km = Column(Float, nullable=True)
+    road_access_score = Column(Float, nullable=False)
+    poi_activity_score = Column(Float, nullable=False)
+    estimated_demand_score = Column(Float, nullable=False)
+    coverage_gap_score = Column(Float, nullable=False)
+    candidate_priority_score = Column(Float, nullable=False)
+    __table_args__ = (UniqueConstraint("analysis_id", "cell_id", name="uq_gis_analysis_cell"),)
+
+
+class ProjectGisCandidate(Base):
+    __tablename__ = "project_gis_candidates"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    candidate_id = Column(String(100), nullable=False, unique=True)
+    analysis_id = Column(Integer, ForeignKey("project_gis_analyses.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    name = Column(String(240), nullable=False)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    source_type = Column(String(40), nullable=False)
+    source_object_id = Column(String(80), nullable=True)
+    snapshot_id = Column(Integer, nullable=True)
+    source_retrieved_at = Column(String(40), nullable=True)
+    source_last_seen_at = Column(String(40), nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    poi_type = Column(String(60), nullable=False)
+    road_access_score = Column(Float, nullable=False)
+    activity_score = Column(Float, nullable=False)
+    demand_score = Column(Float, nullable=False)
+    coverage_gap_score = Column(Float, nullable=False)
+    separation_score = Column(Float, nullable=False)
+    suitability_score = Column(Float, nullable=False)
+    nearest_charger_distance_km = Column(Float, nullable=True)
+    recommendation_status = Column(String(32), nullable=False, default="recommended")
+    verification_status = Column(String(40), nullable=False, default="field_verification_required")
+    planning_notes = Column(Text, nullable=True)
+    reasons = Column(JSON, nullable=False)
+    pending_verification = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (UniqueConstraint("analysis_id", "source_object_id", name="uq_gis_source_object"),)
+
+
+class ProjectGisPoiSnapshot(Base):
+    __tablename__ = "project_gis_poi_snapshots"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    geography_reference = Column(String(100), nullable=False, index=True)
+    source = Column(String(120), nullable=False)
+    retrieved_at = Column(String(40), nullable=True)
+    status = Column(String(20), nullable=False)
+    query_hash = Column(String(64), nullable=False)
+    feature_count = Column(Integer, nullable=False, default=0)
+    payload = Column(JSON, nullable=True)
+    source_version = Column(String(80), nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

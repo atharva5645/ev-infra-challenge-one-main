@@ -19,6 +19,7 @@ __pycache__/
 **/*.py[cod]
 .pytest_cache/
 **/.pytest_cache/
+backend/app/data/osm_cache/
 
 # Local configuration, secrets, and credentials
 .env

@@ -7,14 +7,15 @@ cache period, and limits this backend process to 90 uncached requests per
 
 ## Run locally
 
-From the `backend/` directory, install dependencies and start the development server:
+From the repository root, `npm run dev` starts both services. To start the
+backend separately from `backend/`, use the same port as the Vite proxy:
 
 ```bash
 python -m pip install -r requirements.txt
-python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```
 
-The health endpoint is available at `http://127.0.0.1:8000/health`. CORS permits the local frontend origin `http://localhost:5173`.
+The health endpoint is available at `http://127.0.0.1:8001/health`. The local frontend runs at `http://localhost:5173` and proxies `/api` to this backend.
 
 ## Charger API
 

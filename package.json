@@ -1,0 +1,9 @@
+{
+  "name": "ev-infra-map-india-workspace",
+  "private": true,
+  "scripts": {
+    "dev": "node dev.mjs",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build"
+  }
+}

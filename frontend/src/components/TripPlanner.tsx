@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { CircleMarker, MapContainer, Polyline, Popup, TileLayer, useMap } from 'react-leaflet'
+import { CircleMarker, MapContainer, Polyline, Popup, useMap } from 'react-leaflet'
 import { AlertTriangle, BatteryCharging, MapPin, Navigation, RotateCcw, Route } from 'lucide-react'
 import { loadTripCorridors, planTrip } from '../services/chargerApi'
 import type { TripCorridor, TripPlanPayload, TripPlanResponse, TripStation } from '../types/trip'
+import ResilientTileLayer from './ResilientTileLayer'
 
 const defaults = { corridorId: '', vehicleClass: '4W' as TripPlanPayload['vehicle_class'], vehicleModel: '', capacity: '50', startSoc: '90', reserve: '15', consumption: '16', searchDistance: '35' }
 const fmt = (value: number, digits = 1) => value.toLocaleString('en-IN', { maximumFractionDigits: digits })
@@ -186,7 +187,7 @@ function TripMap({ trip }: { trip: TripPlanResponse }) {
   const center = points[Math.floor(points.length / 2)] ?? points[0]
   const boundsPoints: [number, number][] = [...points, ...trip.data.near_route_stations.map((station) => [station.latitude, station.longitude] as [number, number])]
   return <MapContainer className="trip-leaflet-map" center={center} zoom={7} scrollWheelZoom>
-    <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+    <ResilientTileLayer />
     <TripMapBounds points={boundsPoints} />
     <Polyline positions={points} pathOptions={{ color: '#078f85', weight: 5, opacity: 0.85, dashArray: '9 7' }} />
     {trip.data.near_route_stations.map((station) => {

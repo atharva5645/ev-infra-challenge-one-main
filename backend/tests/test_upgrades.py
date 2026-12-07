@@ -27,7 +27,9 @@ class UpgradeFeaturesTests(unittest.TestCase):
         self.assertIn("summary", data)
         self.assertIn("meta", data)
         summary = data["summary"]
-        self.assertGreater(summary["total_evs"], 0)
+        self.assertGreater(summary["total_registrations"], 0)
+        self.assertEqual(summary["data_type"], "registration_flow")
+        self.assertIsNone(summary["current_active_ev_population"])
         # Check that 2W dominates (>50%)
         self.assertGreater(summary["two_wheeler_share_pct"], 50.0)
         # Check explainability metadata
@@ -41,6 +43,7 @@ class UpgradeFeaturesTests(unittest.TestCase):
             {"id": "s3", "latitude": 12.8452, "longitude": 77.6602, "charger_type": "DC fast"},
         ]
         result = compute_hex_metrics(sample_stations, resolution=7, district_ev_demand=4000)
+        self.assertEqual(sum(cell["ev_demand_proxy"] for cell in result["cells"]), 4000)
         self.assertEqual(result["resolution"], 7)
         self.assertGreater(result["total_cells"], 0)
         # Verify hex boundary vertices
@@ -134,6 +137,79 @@ class UpgradeFeaturesTests(unittest.TestCase):
         self.assertIn("data_sources", s_meta)
         self.assertIn("assumptions_used", s_meta)
         self.assertIn("generated_at", s_meta)
+
+    def test_system_status_and_source_mode(self):
+        resp = self.client.get("/api/v1/system/status")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["success"])
+        self.assertIn("is_online", data)
+        self.assertGreaterEqual(data["offline_snapshot_total"], 6000)
+
+        # Test offline source_mode on chargers
+        c_offline = self.client.get("/api/v1/chargers?limit=5&source_mode=offline")
+        self.assertEqual(c_offline.status_code, 200)
+        c_off_meta = c_offline.json()["meta"]
+        self.assertEqual(c_off_meta["served_from"], "local_snapshot")
+        self.assertFalse(c_off_meta["is_live"])
+        self.assertGreaterEqual(c_off_meta["total_available"], 6070)
+
+    def test_gap_zones_analytics_endpoint(self):
+        # National query
+        resp = self.client.get("/api/v1/analytics/gap-zones")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["success"])
+        self.assertGreater(data["count"], 0)
+        zone = data["data"][0]
+        self.assertIn("id", zone)
+        self.assertIn("center", zone)
+        self.assertIn("radius", zone)
+        self.assertIn("gap_distance_km", zone)
+        self.assertIn("severity", zone)
+        self.assertIn("recommendation", zone)
+
+        # State filtered query
+        k_resp = self.client.get("/api/v1/analytics/gap-zones?state=Karnataka")
+        self.assertEqual(k_resp.status_code, 200)
+        k_data = k_resp.json()
+        self.assertTrue(k_data["success"])
+        self.assertGreater(k_data["count"], 0)
+        for z in k_data["data"]:
+            self.assertEqual(z["state"], "Karnataka")
+
+    def test_nearby_chargers_endpoint(self):
+        # Test nearby chargers query (Bengaluru coordinates)
+        resp = self.client.get("/api/v1/chargers/near?lat=12.9716&lng=77.5946&radius_km=5&limit=5")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["success"])
+        self.assertIn("user_location", data)
+        self.assertIn("radius_km", data)
+        self.assertGreater(len(data["data"]), 0)
+
+        prev_dist = -1.0
+        for s in data["data"]:
+            self.assertIn("distance_km", s)
+            dist = s["distance_km"]
+            self.assertLessEqual(dist, 5.0)
+            self.assertGreaterEqual(dist, prev_dist)
+            prev_dist = dist
+
+        # Test explainability
+        meta = data["meta"]
+        self.assertIn("data_sources", meta)
+        self.assertIn("assumptions_used", meta)
+        self.assertIn("generated_at", meta)
+
+        # Test offline mode for nearby
+        off_resp = self.client.get("/api/v1/chargers/near?lat=12.9716&lng=77.5946&radius_km=5&limit=5&source_mode=offline")
+        self.assertEqual(off_resp.status_code, 200)
+        off_data = off_resp.json()
+        self.assertTrue(off_data["success"])
+        self.assertEqual(off_data["meta"]["served_from"], "local_snapshot")
+        self.assertFalse(off_data["meta"]["is_live"])
+        self.assertGreater(len(off_data["data"]), 0)
 
 
 if __name__ == "__main__":

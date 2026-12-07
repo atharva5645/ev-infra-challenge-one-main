@@ -2,22 +2,31 @@ import type {
   AnalyticsSummary,
   ChargerPageMeta,
   ClassComparisonResponse,
+  ComputedGapZone,
   DistrictOption,
   EvRegistrationsResponse,
   GapAssessmentPayload,
   GapAssessmentResponse,
+  GapZonesResponse,
   HexMetricsResponse,
   MapStation,
+  NearbyChargerStation,
+  NearbyChargersResponse,
   StateOption,
+  SystemStatus,
   VehicleClass,
 } from '../types/station'
 import type { CandidateSite, OptimizePayload, OptimizeResponse, RequirementsPayload, RequirementsResponse } from '../types/planning'
 import type { TripCorridor, TripPlanPayload, TripPlanResponse } from '../types/trip'
+import { API_BASE } from './apiBase'
 
-const API_BASE = (
-  import.meta.env.VITE_API_BASE_URL ||
-  (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
-).replace(/\/$/, '')
+export async function pingHealth(signal?: AbortSignal): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/health`, { signal, headers: { Accept: 'application/json' } })
+  } catch {
+    // Keep-alive pings are best-effort; network errors are ignored.
+  }
+}
 
 type RawCharger = {
   id: string
@@ -66,7 +75,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     response = await fetch(`${API_BASE}${path}`, { ...init, headers: { Accept: 'application/json', ...init.headers } })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new Error('Could not reach the local FastAPI backend. Check that it is running, then retry.')
+    throw new Error('Could not reach the API. Check that the backend is running, then retry.')
   }
 
   const payload = await response.json().catch(() => null)
@@ -74,7 +83,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     const detail = payload?.detail
     const message = typeof detail === 'string' ? detail
       : Array.isArray(detail) ? detail.map((issue) => issue?.msg).filter(Boolean).join(' ')
-      : detail?.message || detail?.error?.message || detail?.upstream?.error?.message || payload?.message
+        : detail?.message || detail?.error?.message || detail?.upstream?.error?.message || payload?.message
     const retryAfter = response.headers.get('Retry-After')
     throw new Error(`${message || `Charger API request failed (${response.status})`}${retryAfter ? ` Retry after ${retryAfter}s.` : ''}`)
   }
@@ -88,22 +97,9 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return requestJson<T>(path, { signal })
 }
 
-/**
- * Best-effort keep-alive ping. Render's free tier spins the service down after
- * a period of inactivity; calling this while the site is open keeps the
- * backend awake so the next user request does not hit a cold start.
- */
-export async function pingHealth(signal?: AbortSignal): Promise<void> {
-  try {
-    await fetch(`${API_BASE}/health`, { signal, headers: { Accept: 'application/json' } })
-  } catch {
-    // Keep-alive pings are best-effort; network errors are ignored.
-  }
-}
-
 function normalizeCharger(raw: RawCharger): MapStation {
   if (!raw.id || !raw.state || !Number.isFinite(raw.latitude) || !Number.isFinite(raw.longitude)
-      || raw.latitude < -90 || raw.latitude > 90 || raw.longitude < -180 || raw.longitude > 180) {
+    || raw.latitude < -90 || raw.latitude > 90 || raw.longitude < -180 || raw.longitude > 180) {
     throw new Error('A charger record from the backend failed coordinate or identity validation.')
   }
   return {
@@ -135,11 +131,13 @@ export async function loadChargers(options: {
   district?: string
   page?: number
   limit?: number
+  sourceMode?: 'auto' | 'live' | 'offline'
   signal?: AbortSignal
 }): Promise<{ stations: MapStation[]; meta: ChargerPageMeta }> {
   const params = new URLSearchParams({ page: String(options.page ?? 1), limit: String(options.limit ?? 100) })
   if (options.state) params.set('state', options.state)
   if (options.district) params.set('district', options.district)
+  if (options.sourceMode) params.set('source_mode', options.sourceMode)
   const result = await getJson<ChargersResponse>(`/api/v1/chargers?${params}`, options.signal)
   const meta = result.meta
   if (!Number.isInteger(meta.total_available) || !Number.isInteger(meta.loaded) || !Number.isInteger(meta.total_pages)) {
@@ -159,23 +157,132 @@ export async function loadChargers(options: {
       snapshotDate: meta.snapshot_date,
       snapshotLabel: meta.snapshot_label,
       attribution: meta.attribution,
+      served_from: (meta as any).served_from,
+      is_live: (meta as any).is_live,
     },
   }
 }
 
-export async function loadStates(signal?: AbortSignal): Promise<StateOption[]> {
-  const result = await getJson<{ success: boolean; data: StateOption[] }>('/api/v1/states', signal)
+export async function loadStates(
+  sourceModeOrSignal?: 'auto' | 'live' | 'offline' | AbortSignal,
+  signal?: AbortSignal
+): Promise<StateOption[]> {
+  let sourceMode: 'auto' | 'live' | 'offline' | undefined
+  let abortSignal: AbortSignal | undefined
+  if (sourceModeOrSignal instanceof AbortSignal) {
+    abortSignal = sourceModeOrSignal
+  } else if (typeof sourceModeOrSignal === 'string') {
+    sourceMode = sourceModeOrSignal
+    abortSignal = signal
+  } else {
+    abortSignal = signal
+  }
+
+  const params = new URLSearchParams()
+  if (sourceMode) params.set('source_mode', sourceMode)
+  const url = params.toString() ? `/api/v1/states?${params}` : '/api/v1/states'
+  const result = await getJson<{ success: boolean; data: StateOption[] }>(url, abortSignal)
   return result.data.filter((state) => typeof state.name === 'string' && typeof state.code === 'string')
 }
 
-export async function loadDistricts(state: string, signal?: AbortSignal): Promise<{ districts: DistrictOption[]; totalCityRows: number }> {
+export async function loadDistricts(
+  state: string,
+  sourceModeOrSignal?: 'auto' | 'live' | 'offline' | AbortSignal,
+  signal?: AbortSignal
+): Promise<{ districts: DistrictOption[]; totalCityRows: number }> {
+  let sourceMode: 'auto' | 'live' | 'offline' | undefined
+  let abortSignal: AbortSignal | undefined
+  if (sourceModeOrSignal instanceof AbortSignal) {
+    abortSignal = sourceModeOrSignal
+  } else if (typeof sourceModeOrSignal === 'string') {
+    sourceMode = sourceModeOrSignal
+    abortSignal = signal
+  } else {
+    abortSignal = signal
+  }
+
   const params = new URLSearchParams({ state })
+  if (sourceMode) params.set('source_mode', sourceMode)
   const result = await getJson<{
     success: boolean
     data: DistrictOption[]
     meta: { city_count: number }
-  }>(`/api/v1/districts?${params}`, signal)
+  }>(`/api/v1/districts?${params}`, abortSignal)
   return { districts: result.data, totalCityRows: result.meta.city_count }
+}
+
+export async function loadGapZones(options: {
+  state?: string
+  district?: string
+  sourceMode?: 'auto' | 'live' | 'offline'
+  signal?: AbortSignal
+} = {}): Promise<GapZonesResponse> {
+  const params = new URLSearchParams()
+  if (options.state) params.set('state', options.state)
+  if (options.district) params.set('district', options.district)
+  if (options.sourceMode) params.set('source_mode', options.sourceMode)
+  return getJson<GapZonesResponse>(`/api/v1/analytics/gap-zones?${params}`, options.signal)
+}
+
+export async function loadSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {
+  return getJson<SystemStatus>('/api/v1/system/status', signal)
+}
+
+export async function loadNearbyChargers(options: {
+  lat: number
+  lng: number
+  radiusKm?: number
+  limit?: number
+  vehicleClass?: VehicleClass
+  sourceMode?: 'auto' | 'live' | 'offline'
+  signal?: AbortSignal
+}): Promise<NearbyChargersResponse> {
+  const params = new URLSearchParams({
+    lat: String(options.lat),
+    lng: String(options.lng),
+    radius_km: String(options.radiusKm ?? 10),
+    limit: String(options.limit ?? 50),
+  })
+  if (options.vehicleClass) params.set('vehicle_class', options.vehicleClass)
+  if (options.sourceMode) params.set('source_mode', options.sourceMode)
+
+  const result = await getJson<{
+    success: boolean
+    data: (RawCharger & { distance_km?: number })[]
+    user_location: { latitude: number; longitude: number }
+    radius_km: number
+    count: number
+    total_found: number
+    meta: any
+  }>(`/api/v1/chargers/near?${params}`, options.signal)
+
+  const meta = result.meta || {}
+  return {
+    success: result.success,
+    user_location: result.user_location,
+    radius_km: result.radius_km,
+    count: result.count,
+    total_found: result.total_found,
+    data: result.data.map((raw) => ({
+      ...normalizeCharger(raw),
+      distance_km: typeof raw.distance_km === 'number' ? raw.distance_km : 0,
+    })),
+    meta: {
+      page: meta.page ?? 1,
+      limit: meta.limit ?? options.limit ?? 50,
+      loaded: meta.loaded ?? result.count,
+      totalAvailable: meta.total_available ?? meta.total_found ?? result.total_found,
+      totalPages: meta.total_pages ?? 1,
+      source: meta.source ?? 'BEE Charging Station Directory',
+      publisher: meta.publisher ?? 'Bureau of Energy Efficiency (BEE)',
+      sourceUrl: meta.source_url || undefined,
+      snapshotDate: meta.snapshot_date ?? '2025-10-26',
+      snapshotLabel: meta.snapshot_label ?? 'till 26th October 2025',
+      attribution: meta.attribution ?? '',
+      served_from: meta.served_from,
+      is_live: meta.is_live,
+    },
+  }
 }
 
 export async function analyzeGap(payload: GapAssessmentPayload, signal?: AbortSignal): Promise<GapAssessmentResponse> {
@@ -225,10 +332,28 @@ export async function planTrip(payload: TripPlanPayload, signal?: AbortSignal): 
   })
 }
 
-export async function loadHexMetrics(state: string, district?: string, resolution = 7, signal?: AbortSignal): Promise<HexMetricsResponse> {
+export async function loadHexMetrics(
+  state: string,
+  district?: string,
+  resolution = 7,
+  sourceModeOrSignal?: string | AbortSignal,
+  signal?: AbortSignal
+): Promise<HexMetricsResponse> {
+  let sourceMode: string | undefined
+  let abortSignal: AbortSignal | undefined
+  if (sourceModeOrSignal instanceof AbortSignal) {
+    abortSignal = sourceModeOrSignal
+  } else if (typeof sourceModeOrSignal === 'string') {
+    sourceMode = sourceModeOrSignal
+    abortSignal = signal
+  } else {
+    abortSignal = signal
+  }
+
   const params = new URLSearchParams({ state, resolution: String(resolution) })
   if (district) params.set('district', district)
-  return getJson<HexMetricsResponse>(`/api/v1/analytics/hex-metrics?${params}`, signal)
+  if (sourceMode) params.set('source_mode', sourceMode)
+  return getJson<HexMetricsResponse>(`/api/v1/analytics/hex-metrics?${params}`, abortSignal)
 }
 
 export async function loadClassComparison(state: string, signal?: AbortSignal): Promise<ClassComparisonResponse> {

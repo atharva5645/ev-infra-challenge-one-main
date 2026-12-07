@@ -100,7 +100,7 @@ def analyze_class_disparity(
     severe_districts = [r["district"] for r in rows if r["disparity_label"] == "Severe 2W/3W Deficit"]
 
     takeaways = [
-        f"In {state}, 2W and 3W constitute {pct_2w3w}% of all registered EVs, yet commercial public charging rollout is disproportionately concentrated on 4W CCS-2 fast chargers.",
+        f"In the synthetic {state} registration-flow demo, 2W and 3W account for {pct_2w3w}% of recorded registrations. This is not active fleet share.",
         f"Evaluating infrastructure purely via 4W metrics hides acute shortages in {len(severe_districts)} districts, notably {', '.join(severe_districts[:3]) if severe_districts else 'several peripheral districts'}.",
         "Policy Recommendation: Government subsidies under PM E-DRIVE should mandate standard 3.3 kW AC / 15A LEV charging points at metro stations, bus stops, and public parking.",
     ]
@@ -114,6 +114,7 @@ def analyze_class_disparity(
         "district_comparisons": rows,
         "policy_takeaways": takeaways,
         "assumptions": [
+            "EV registration counts are synthetic demonstration flows, not verified VAHAN records or active stock.",
             "2W/3W charging points include standard Type 2 AC, Bharat AC-001, and documented LEV sockets.",
             "Benchmark target is 25 EVs per 4W fast charger and 100 EVs per 2W/3W light charging point.",
             "Rank divergence = rank_2w3w − rank_4w. A large positive divergence indicates high 4W skew.",
