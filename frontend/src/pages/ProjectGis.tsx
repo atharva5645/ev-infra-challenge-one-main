@@ -97,32 +97,24 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
     </nav>
     </div>
     {view === 'map' && <section className="private-section project-gis-section" aria-labelledby="infrastructure-title">
-      <div className="private-section-head"><div><h2 id="infrastructure-title">Infrastructure Analysis</h2><p>{layers?.boundary.metadata?.source_boundary_name || 'Selected state or district'} · source-traceable boundary and mapped screening layers</p></div>
-        {canEdit && <button className="private-primary" type="button" onClick={() => void analyze()} disabled={busy || loading || !layers}>{busy ? 'Analyzing…' : analysis ? 'Run new analysis version' : 'Run GIS analysis'}</button>}
+      <div className="private-section-head"><div><h2 id="infrastructure-title">Infrastructure Analysis</h2><p>{layers?.boundary.metadata?.source_boundary_name || 'Selected state or district'}</p></div>
+        {canEdit && <button className="private-primary" type="button" onClick={() => void analyze()} disabled={busy || loading || !layers}>{busy ? 'Analyzing…' : analysis ? 'Update analysis' : 'Run analysis'}</button>}
       </div>
       {error && <p className="private-error" role="alert">{error}</p>}
       {loading && <p>Loading project GIS layers…</p>}
       {layers && <>
-        <div className="project-gis-metrics">
-          <div><strong>{count(analysis?.summary.existing_known_chargers ?? layers.chargers.length)}</strong><span>Known charger records in boundary</span></div>
-          <div><strong>{count(analysis?.summary.gap_cells ?? 0)}</strong><span>Clipped H3 gap cells</span></div>
-          <div><strong>{count(analysis?.summary.high_priority_cells ?? 0)}</strong><span>High-priority cells</span></div>
-          <div><strong>{count(analysis?.summary.candidate_pois_analyzed ?? 0)}</strong><span>Candidate POIs screened</span></div>
+        <div className="project-gis-metrics" aria-label="Map summary">
+          <div><strong>{count(layers.chargers.length)}</strong><span>Chargers in area</span></div>
+          <div title={`Directory records within ${layers.border_context_km} km beyond the project boundary`}><strong>{count(layers.nearby_chargers.length)}</strong><span>Nearby across border</span></div>
+          <div><strong>{count(analysis?.summary.high_priority_cells ?? 0)}</strong><span>High gap cells</span></div>
+          <div><strong>{count(activeCandidates.length)}</strong><span>Candidate sites</span></div>
         </div>
-        {!analysis && <p className="project-gis-notice">The boundary and known chargers are visible now. Run the analysis to calculate gap cells and rank real OSM candidate POIs.</p>}
-        {analysis && layers.analysis_geography_matches_project === false && <p className="project-gis-notice">This saved analysis uses the project's previous geography. Run a new analysis version to calculate results for the current state or district.</p>}
-        {analysis && <p className="project-gis-notice">Updated {new Date(analysis.created_at).toLocaleString('en-IN')}. Scores are planning estimates and require site verification.</p>}
-        {analysis && !analysis.source_metadata.charger_directory?.border_context_km && <p className="project-gis-notice">Nearby chargers beyond the project border are shown on the map, but this saved version did not use them in gap and candidate scores. Run a new analysis version to include them in proximity screening.</p>}
-        <p className="project-gis-notice">{count(layers.nearby_chargers.length)} directory charger records within {layers.border_context_km} km beyond the project boundary. These are separate from chargers inside the project and may be in a neighboring district or state.</p>
-        {sourceStatus && viewingLatest && <details className="project-gis-source-status" aria-label="GIS data status"><summary>Data sources and refresh status <span className="project-gis-source-summary">OSM POIs: {sourceStatus.osm_pois.status} · Candidates: {sourceStatus.candidates.status}</span></summary>
-          <div className="project-gis-source-head"><div><strong>GIS data status</strong><small>Latest analysis sources and candidate refresh</small></div>{canEdit && analysis && <button type="button" onClick={() => void retryCandidates()} disabled={busy}>{busy ? 'Retrying…' : 'Retry candidate generation'}</button>}</div>
-          <div className="project-gis-source-grid"><div><span>Boundary</span><strong>Verified snapshot</strong><small>{sourceStatus.boundary.name}</small></div><div><span>Known chargers</span><strong>{count(sourceStatus.known_chargers.count)} records</strong><small>Directory snapshot</small></div><div><span>OSM POIs</span><strong>{sourceStatus.osm_pois.status}</strong><small>{count(sourceStatus.osm_pois.feature_count)} features · {readableDate(sourceStatus.osm_pois.retrieved_at)}</small></div><div><span>Generated candidates</span><strong>{count(sourceStatus.candidates.count)} · {sourceStatus.candidates.status}</strong><small>Updated {readableDate(sourceStatus.candidates.last_updated_at)}</small></div></div>
-          {sourceStatus.osm_pois.status === 'stale' && <p>Cached OSM data may be stale. Check locations before using them for planning.</p>}
-          {sourceStatus.candidates.status === 'unavailable' && <p>Candidate generation unavailable: {sourceStatus.candidates.message} Known charger and gap layers remain available.</p>}
-        </details>}
+        {!analysis && <p className="project-gis-notice">Run analysis to see coverage gaps and candidate sites.</p>}
+        {analysis && layers.analysis_geography_matches_project === false && <p className="project-gis-update-note" role="status"><strong>Area changed.</strong> Update the analysis to use the current boundary.</p>}
+        {analysis && layers.analysis_geography_matches_project !== false && !analysis.source_metadata.charger_directory?.border_context_km && <p className="project-gis-update-note" role="status"><strong>Update recommended.</strong> This saved analysis has not counted nearby chargers across the border in its scores.</p>}
         {versions.length > 1 && <label className="project-gis-version">Analysis version <select value={viewVersion ?? ''} onChange={(event) => setViewVersion(event.target.value ? Number(event.target.value) : undefined)}><option value="">Latest version</option>{versions.map((item) => <option value={item.version_number} key={item.analysis_id}>Version {item.version_number} ({new Date(item.created_at).toLocaleDateString('en-IN')})</option>)}</select></label>}
-        {layers.data_status === 'osm_snapshot_unavailable' && <p className="project-gis-notice">Mapped roads and POIs are not cached for this area. Running a new analysis attempts a bounded OpenStreetMap fetch. Gap cells can still be calculated if that source is unavailable; candidate coordinates will not be invented.</p>}
-        <details className="project-gis-layer-panel"><summary>Map layers <span>Choose what appears on the map</span></summary><div className="project-gis-layers" aria-label="Map layers">{([
+        {layers.data_status === 'osm_snapshot_unavailable' && <p className="project-gis-update-note" role="status"><strong>Map data unavailable.</strong> Update the analysis to retry roads and activity points.</p>}
+        <details className="project-gis-layer-panel"><summary>Map layers</summary><div className="project-gis-layers" aria-label="Map layers">{([
           ['boundary', 'State / district boundary'], ['chargers', `Chargers inside (${layers.chargers.length})`],
           ['borderChargers', `Nearby across border (${layers.nearby_chargers.length})`], ['gaps', 'Gap cells'],
           ['candidates', `Candidates (${activeCandidates.length} active)`], ['roads', 'Major roads'], ['pois', 'Activity POIs (zoom 11+)'],
@@ -131,6 +123,13 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
           visibility={visibility} picked={picked} onPick={canEdit && analysis && viewingLatest && layers.analysis_geography_matches_project !== false && manualPicking ? (point) => { setPicked(point); setManualPicking(false) } : undefined}
           candidateNotice={!analysis ? 'Run GIS analysis to generate candidate sites.' : activeCandidates.length === 0 && analysis.source_metadata.data_status === 'osm_snapshot_unavailable' ? 'No candidate sites in this version: mapped POIs were unavailable when it ran.' : activeCandidates.length === 0 ? 'No active candidate sites passed screening in this version.' : null} />
         <div className="project-gis-legend"><span><i className="gis-legend-charger" />Charger inside</span><span><i className="gis-legend-border-charger" />Charger across border</span><span><i className="gis-legend-gap" />High gap</span><span><i className="gis-legend-candidate" />Recommended / needs review</span><span><i className="gis-legend-shortlist" />Shortlisted</span><span><i className="gis-legend-rejected" />Rejected / inactive</span><span><i className="gis-legend-manual" />Officer manual</span></div>
+        {sourceStatus && viewingLatest && <details className="project-gis-source-status" aria-label="GIS data status"><summary>Analysis details and data sources</summary>
+          <div className="project-gis-source-head"><div><strong>GIS data status</strong><small>Latest analysis sources and candidate refresh</small></div>{canEdit && analysis && <button type="button" onClick={() => void retryCandidates()} disabled={busy}>{busy ? 'Retrying…' : 'Retry candidate generation'}</button>}</div>
+          {analysis && <p className="project-gis-source-context">Updated {new Date(analysis.created_at).toLocaleString('en-IN')} · {count(analysis.summary.gap_cells)} coverage cells · {count(analysis.summary.candidate_pois_analyzed)} mapped locations screened. Scores are planning estimates; sites need field verification.</p>}
+          <div className="project-gis-source-grid"><div><span>Boundary</span><strong>Verified snapshot</strong><small>{sourceStatus.boundary.name}</small></div><div><span>Known chargers</span><strong>{count(sourceStatus.known_chargers.count)} records</strong><small>Directory snapshot</small></div><div><span>OSM POIs</span><strong>{sourceStatus.osm_pois.status}</strong><small>{count(sourceStatus.osm_pois.feature_count)} features · {readableDate(sourceStatus.osm_pois.retrieved_at)}</small></div><div><span>Generated candidates</span><strong>{count(sourceStatus.candidates.count)} · {sourceStatus.candidates.status}</strong><small>Updated {readableDate(sourceStatus.candidates.last_updated_at)}</small></div></div>
+          {sourceStatus.osm_pois.status === 'stale' && <p>Cached OSM data may be stale. Check locations before using them for planning.</p>}
+          {sourceStatus.candidates.status === 'unavailable' && <p>Candidate generation unavailable: {sourceStatus.candidates.message} Known charger and gap layers remain available.</p>}
+        </details>}
         {canEdit && analysis && viewingLatest && layers.analysis_geography_matches_project !== false && <details className="project-manual-site" open={manualPicking || Boolean(picked)}><summary>Add a manual planning candidate</summary><p>Choose a point on the map, then name it. A manual point is kept separate from OSM recommendations and still needs field verification.</p>
           {picked ? <form className="private-form" onSubmit={(event) => void addManual(event)}><p>Selected: {picked.latitude.toFixed(6)}, {picked.longitude.toFixed(6)}</p>
             <label>Candidate name<input required minLength={3} maxLength={240} value={manualName} onChange={(event) => setManualName(event.target.value)} /></label>

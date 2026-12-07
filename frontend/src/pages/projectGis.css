@@ -15,6 +15,8 @@
 .project-gis-metrics strong { color: #133e38; font-size: 1.4rem; }
 .project-gis-metrics span { color: #526a69; font-size: .82rem; }
 .project-gis-notice { padding: 10px 13px; border-radius: 8px; background: #eef6f3; border: 1px solid #d2e7df; }
+.project-gis-update-note { margin: 0 0 12px; padding: 10px 13px; border-left: 3px solid #c68628; border-radius: 6px; background: #fff8e9; color: #5d4c2a; font-size: .84rem; line-height: 1.45; }
+.project-gis-update-note strong { margin-right: 4px; color: #574017; }
 .project-gis-version { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; font-weight: 600; }
 .project-gis-version select { max-width: 100%; padding: 7px 10px; border: 1px solid #b9cacc; border-radius: 7px; background: #fff; color: #17352f; font: inherit; }
 .project-gis-layers { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
@@ -125,6 +127,7 @@
 .project-candidate-row:hover, .project-candidate-row.selected { background: #edf7f3; }
 .project-candidate-row.inactive { opacity: .68; }
 .project-gis-source-status { margin: 16px 0; padding: 16px; border: 1px solid #d8e4e6; border-radius: 10px; background: #f8fbfa; }
+.project-gis-source-context { color: #526a69; line-height: 1.5; }
 .project-gis-source-status:not([open]) { padding: 12px 16px; }
 .project-gis-source-summary { margin-left: 8px; color: #647b84; font-size: .78rem; font-weight: 500; }
 .project-gis-source-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
