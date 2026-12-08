@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import ProjectGisMap, { type GisVisibility } from './ProjectGisMap'
+import ProjectGisOverview from './ProjectGisOverview'
 import './projectGis.css'
-import { addManualGisCandidate, getGisAnalyses, getGisAnalysis, getGisCandidates, getGisGaps, getGisLayers,
+import { addManualGisCandidate, deleteManualGisCandidate, getGisAnalyses, getGisAnalysis, getGisCandidates, getGisGaps, getGisLayers,
   getGisSourceStatus, refreshGisCandidates, runGisAnalysis, updateGisCandidate,
   type GisAnalysis, type GisCandidate, type GisCell, type GisLayers, type GisSourceStatus } from '../services/gisApi'
 
@@ -18,6 +19,9 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
   const [candidates, setCandidates] = useState<GisCandidate[]>([])
   const [sourceStatus, setSourceStatus] = useState<GisSourceStatus | null>(null)
   const [selected, setSelected] = useState<GisCandidate | null>(null)
+  const [pendingRemoval, setPendingRemoval] = useState<GisCandidate | null>(null)
+  const [removeError, setRemoveError] = useState('')
+  const cancelRemovalRef = useRef<HTMLButtonElement | null>(null)
   const [visibility, setVisibility] = useState(initialVisibility)
   const [picked, setPicked] = useState<{ latitude: number; longitude: number } | null>(null)
   const [manualPicking, setManualPicking] = useState(false)
@@ -82,12 +86,28 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Manual candidate could not be added.') }
     finally { setBusy(false) }
   }
+  useEffect(() => { if (pendingRemoval) cancelRemovalRef.current?.focus() }, [pendingRemoval])
+  function requestRemoval(candidate: GisCandidate) {
+    if (candidate.source_type !== 'officer_manual' || !canEdit || !viewingLatest) return
+    setRemoveError(''); setPendingRemoval(candidate)
+  }
+  async function removeManual() {
+    if (!pendingRemoval || busy) return
+    setBusy(true); setRemoveError('')
+    try {
+      await deleteManualGisCandidate(projectId, pendingRemoval.candidate_id)
+      setCandidates((items) => items.filter((item) => item.candidate_id !== pendingRemoval.candidate_id))
+      setSelected((item) => item?.candidate_id === pendingRemoval.candidate_id ? null : item)
+      setPlanningNotes(''); setPendingRemoval(null)
+    } catch (reason) { setRemoveError(reason instanceof Error ? reason.message : 'Could not remove this manual site.') }
+    finally { setBusy(false) }
+  }
   function selectCandidate(item: GisCandidate) {
     setSelected(item); setPlanningNotes(item.planning_notes || '')
   }
   function toggle(key: keyof GisVisibility) { setVisibility((current) => ({ ...current, [key]: !current[key] })) }
   const viewingLatest = !viewVersion || viewVersion === versions[0]?.version_number
-  const activeCandidates = candidates.filter((candidate) => candidate.is_active !== false)
+  const activeCandidates = candidates.filter((candidate) => candidate.is_active !== false && candidate.recommendation_status !== 'rejected')
 
   return <>
     <div className="project-gis-navigation-wrap">
@@ -103,12 +123,7 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
       {error && <p className="private-error" role="alert">{error}</p>}
       {loading && <p>Loading project GIS layers…</p>}
       {layers && <>
-        <div className="project-gis-metrics" aria-label="Map summary">
-          <div><strong>{count(layers.chargers.length)}</strong><span>Chargers in area</span></div>
-          <div title={`Directory records within ${layers.border_context_km} km beyond the project boundary`}><strong>{count(layers.nearby_chargers.length)}</strong><span>Nearby across border</span></div>
-          <div><strong>{count(analysis?.summary.high_priority_cells ?? 0)}</strong><span>High gap cells</span></div>
-          <div><strong>{count(activeCandidates.length)}</strong><span>Candidate sites</span></div>
-        </div>
+        <ProjectGisOverview layers={layers} cells={cells} candidates={candidates} />
         {!analysis && <p className="project-gis-notice">Run analysis to see coverage gaps and candidate sites.</p>}
         {analysis && layers.analysis_geography_matches_project === false && <p className="project-gis-update-note" role="status"><strong>Area changed.</strong> Update the analysis to use the current boundary.</p>}
         {analysis && layers.analysis_geography_matches_project !== false && !analysis.source_metadata.charger_directory?.border_context_km && <p className="project-gis-update-note" role="status"><strong>Update recommended.</strong> This saved analysis has not counted nearby chargers across the border in its scores.</p>}
@@ -119,10 +134,11 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
           ['borderChargers', `Nearby across border (${layers.nearby_chargers.length})`], ['gaps', 'Gap cells'],
           ['candidates', `Candidates (${activeCandidates.length} active)`], ['roads', 'Major roads'], ['pois', 'Activity POIs (zoom 11+)'],
         ] as [keyof GisVisibility, string][]).map(([key, label]) => <label key={key}><input type="checkbox" checked={visibility[key]} onChange={() => toggle(key)} />{label}</label>)}</div></details>
-        <ProjectGisMap layers={layers} cells={cells} candidates={candidates} selected={selected} onSelect={selectCandidate} budgetInr={budgetInr}
+        <ProjectGisMap key={`${projectId}-${layers.boundary.metadata?.shape_id || layers.boundary.metadata?.source_boundary_name || ''}`} layers={layers} cells={cells} candidates={candidates} selected={selected} onSelect={selectCandidate}
+          onRemove={canEdit && viewingLatest ? requestRemoval : undefined} budgetInr={budgetInr}
           visibility={visibility} picked={picked} onPick={canEdit && analysis && viewingLatest && layers.analysis_geography_matches_project !== false && manualPicking ? (point) => { setPicked(point); setManualPicking(false) } : undefined}
           candidateNotice={!analysis ? 'Run GIS analysis to generate candidate sites.' : activeCandidates.length === 0 && analysis.source_metadata.data_status === 'osm_snapshot_unavailable' ? 'No candidate sites in this version: mapped POIs were unavailable when it ran.' : activeCandidates.length === 0 ? 'No active candidate sites passed screening in this version.' : null} />
-        <div className="project-gis-legend"><span><i className="gis-legend-charger" />Charger inside</span><span><i className="gis-legend-border-charger" />Charger across border</span><span><i className="gis-legend-gap" />High gap</span><span><i className="gis-legend-candidate" />Recommended / needs review</span><span><i className="gis-legend-shortlist" />Shortlisted</span><span><i className="gis-legend-rejected" />Rejected / inactive</span><span><i className="gis-legend-manual" />Officer manual</span></div>
+        <div className="project-gis-legend"><span><i className="gis-legend-charger" />Charger inside</span><span><i className="gis-legend-border-charger" />Charger across border</span><span><i className="gis-legend-gap" />High gap</span><span><i className="gis-legend-candidate gis-legend-site" />Potential site</span><span><i className="gis-legend-shortlist gis-legend-site" />Shortlisted</span><span><i className="gis-legend-rejected gis-legend-site" />Inactive</span><span><i className="gis-legend-manual gis-legend-site" />Manual</span></div>
         {sourceStatus && viewingLatest && <details className="project-gis-source-status" aria-label="GIS data status"><summary>Analysis details and data sources</summary>
           <div className="project-gis-source-head"><div><strong>GIS data status</strong><small>Latest analysis sources and candidate refresh</small></div>{canEdit && analysis && <button type="button" onClick={() => void retryCandidates()} disabled={busy}>{busy ? 'Retrying…' : 'Retry candidate generation'}</button>}</div>
           {analysis && <p className="project-gis-source-context">Updated {new Date(analysis.created_at).toLocaleString('en-IN')} · {count(analysis.summary.gap_cells)} coverage cells · {count(analysis.summary.candidate_pois_analyzed)} mapped locations screened. Scores are planning estimates; sites need field verification.</p>}
@@ -148,28 +164,37 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
     </section>}
 
     {view === 'candidates' && <section className="private-section project-gis-section" aria-labelledby="locations-title">
-      <h2 id="locations-title">Candidate locations</h2>
-      <p>{activeCandidates.length} active candidate sites{candidates.length > activeCandidates.length ? ` · ${candidates.length - activeCandidates.length} retained as inactive` : ''}. Officer decisions and manual sites remain saved across candidate refreshes.</p>
+      <div className="project-candidate-section-head"><h2 id="locations-title">Candidate locations</h2><div><span><strong>{activeCandidates.length}</strong> active</span><span><strong>{candidates.filter((item) => item.recommendation_status === 'shortlisted').length}</strong> shortlisted</span>{candidates.some((item) => item.is_active === false) && <span><strong>{candidates.filter((item) => item.is_active === false).length}</strong> inactive</span>}</div></div>
       {!analysis && <p>Run GIS analysis to generate candidate locations.</p>}
       {analysis && candidates.length === 0 && <p>{analysis.source_metadata.data_status === 'osm_snapshot_unavailable' ? 'No mapped candidate points were available when this analysis ran. The map still shows known chargers and gap cells; run a new analysis when OSM data is available.' : 'No suitable mapped candidate POIs were available in this analysis.'}</p>}
       {analysis && candidates.length > 0 && <div className="project-gis-results">
         <div className="project-candidate-list">{candidates.map((candidate, index) => <button type="button" key={candidate.candidate_id}
           className={`project-candidate-row${selected?.candidate_id === candidate.candidate_id ? ' selected' : ''}${candidate.is_active === false ? ' inactive' : ''}`}
-          onClick={() => selectCandidate(candidate)}><span className="project-candidate-rank">{index + 1}</span><span><strong>{candidate.name}</strong><small>{candidate.poi_type.replace(/_/g, ' ')} · {candidate.source_type} · {candidate.is_active === false ? 'inactive · ' : ''}{candidate.recommendation_status}</small></span><b>{candidate.suitability_score}/100</b></button>)}</div>
+          onClick={() => selectCandidate(candidate)}><span className="project-candidate-rank">{index + 1}</span><span><strong>{candidate.name}</strong><small>{candidate.poi_type.replace(/_/g, ' ')} · {candidate.recommendation_status.replace(/_/g, ' ')}</small></span><b>{candidate.suitability_score}/100</b></button>)}</div>
         <div className="project-candidate-detail">{selected ? <>
-          <h3>{selected.name}</h3><p>Planning candidate · {selected.recommendation_status.replace(/_/g, ' ')}</p>
+          <h3>{selected.name}</h3><span className="project-candidate-status">{selected.recommendation_status.replace(/_/g, ' ')}</span>
           <button type="button" className="project-candidate-map-link" onClick={() => setView('map')}>View on coverage map →</button>
-          <p>Coordinates: {selected.latitude.toFixed(6)}, {selected.longitude.toFixed(6)} · Source object: {selected.source_object_id || 'Officer-selected point'}</p>
-          <p>Source: {selected.source_type} · Data snapshot: {selected.snapshot_id ? `${selected.snapshot_id === analysis?.source_metadata.poi_snapshot_id ? analysis?.source_metadata.candidate_generation?.poi_source_status || 'cached' : 'earlier'}` : 'not applicable'} · Retrieved: {readableDate(selected.source_retrieved_at)}{selected.is_active === false ? ' · Inactive in latest source' : ''}</p>
-          <div className="project-candidate-scores"><span>Suitability <b>{selected.suitability_score}/100</b></span><span>Coverage gap <b>{selected.coverage_gap_score}/100</b></span><span>Road access <b>{selected.road_access_score}/100</b></span><span>Activity <b>{selected.activity_score}/100</b></span></div>
-          <p>Nearest known charger: {selected.nearest_charger_distance_km === null ? 'Unavailable' : `${selected.nearest_charger_distance_km} km straight-line`}</p>
-          <h4>Why recommended</h4><ul>{selected.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
-          <h4>Pending verification</h4><ul>{selected.pending_verification.map((requirement, index) => <li key={index}>{requirement}</li>)}</ul>
-          {canEdit && <><div className="project-candidate-actions"><button type="button" disabled={busy} onClick={() => void changeStatus(selected, 'shortlisted')}>Shortlist</button><button type="button" disabled={busy} onClick={() => void changeStatus(selected, 'rejected')}>Reject</button><button type="button" disabled={busy} onClick={() => void changeStatus(selected, 'recommended')}>Restore</button></div>
+          <div className="project-candidate-scores">{([
+            ['Suitability', selected.suitability_score], ['Coverage gap', selected.coverage_gap_score],
+            ['Road access', selected.road_access_score], ['Activity', selected.activity_score],
+          ] as [string, number][]).map(([label, value]) => <div className="project-candidate-score" key={label}><div><span>{label}</span><b>{value}/100</b></div><progress max="100" value={value} aria-label={`${label}: ${value} out of 100`} /></div>)}</div>
+          <p className="project-candidate-distance">Nearest known charger <strong>{selected.nearest_charger_distance_km === null ? 'Unavailable' : `${selected.nearest_charger_distance_km} km`}</strong><small>Straight-line distance</small></p>
+          <details className="project-candidate-evidence"><summary>Source and coordinates</summary><p>{selected.latitude.toFixed(6)}, {selected.longitude.toFixed(6)} · {selected.source_object_id || 'Officer-selected point'}</p><p>{selected.source_type} · Retrieved {readableDate(selected.source_retrieved_at)}{selected.is_active === false ? ' · Inactive in latest source' : ''}</p></details>
+          <details className="project-candidate-evidence"><summary>Why it was selected</summary><ul>{selected.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul></details>
+          <details className="project-candidate-evidence"><summary>Site checks required</summary><ul>{selected.pending_verification.map((requirement, index) => <li key={index}>{requirement}</li>)}</ul></details>
+          {canEdit && <><div className="project-candidate-actions"><button type="button" disabled={busy} onClick={() => void changeStatus(selected, 'shortlisted')}>Shortlist</button><button type="button" disabled={busy} onClick={() => void changeStatus(selected, 'rejected')}>Reject</button><button type="button" disabled={busy} onClick={() => void changeStatus(selected, 'recommended')}>Restore</button>
+            {viewingLatest && selected.source_type === 'officer_manual' && <button type="button" className="project-gis-remove-manual" disabled={busy} onClick={() => requestRemoval(selected)}>Remove manual site</button>}</div>
             <label className="project-candidate-note">Planning note<textarea maxLength={4000} value={planningNotes} onChange={(event) => setPlanningNotes(event.target.value)} /></label>
             <button type="button" className="private-primary" disabled={busy} onClick={() => void changeStatus(selected, selected.recommendation_status, planningNotes)}>Save note</button></>}
         </> : <p>Select a candidate to see its evidence, verification needs, and officer controls.</p>}</div>
       </div>}
     </section>}
+    {pendingRemoval && <div className="project-gis-remove-overlay" role="presentation"><div className="project-gis-remove-dialog" role="alertdialog" aria-modal="true" aria-labelledby="remove-manual-title" aria-describedby="remove-manual-description">
+      <h2 id="remove-manual-title">Remove manual site?</h2>
+      <p id="remove-manual-description"><strong>{pendingRemoval.name}</strong> will be removed from the current map and candidate list. Earlier analysis versions will keep their history.</p>
+      {removeError && <p className="private-error" role="alert">{removeError}</p>}
+      <div className="project-gis-remove-actions"><button type="button" ref={cancelRemovalRef} disabled={busy} onClick={() => setPendingRemoval(null)}>Cancel</button>
+        <button type="button" className="project-gis-remove-confirm" disabled={busy} onClick={() => void removeManual()}>{busy ? 'Removing…' : 'Remove site'}</button></div>
+    </div></div>}
   </>
 }

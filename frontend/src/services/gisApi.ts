@@ -64,5 +64,7 @@ export const getGisSourceStatus = (id: number) => privateRequest<GisSourceStatus
 export const refreshGisCandidates = (id: number) => privateRequest<GisRefreshResult>(`${base(id)}/gis/candidates/refresh`, { method: 'POST' })
 export const updateGisCandidate = (id: number, candidateId: string, value: { recommendation_status: string; planning_notes?: string | null }) =>
   privateRequest<GisCandidate>(`${base(id)}/candidates/${encodeURIComponent(candidateId)}`, { method: 'PATCH', ...json(value) })
+export const deleteManualGisCandidate = (id: number, candidateId: string) =>
+  privateRequest<{ candidate_id: string }>(`${base(id)}/candidates/${encodeURIComponent(candidateId)}`, { method: 'DELETE' })
 export const addManualGisCandidate = (id: number, value: { name: string; latitude: number; longitude: number; planning_notes?: string }) =>
   privateRequest<GisCandidate>(`${base(id)}/candidates/manual`, { method: 'POST', ...json(value) })

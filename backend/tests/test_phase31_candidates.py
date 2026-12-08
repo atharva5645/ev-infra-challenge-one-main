@@ -157,6 +157,38 @@ def test_new_gis_version_carries_shortlist_and_manual_without_fabricating_sites(
     assert http.get(f"{base}/candidates?version=1", headers=headers("a")).json()["data"]["candidates"]
 
 
+def test_manual_candidate_can_be_removed_only_from_latest_analysis(client):
+    http, _ = client
+    project_id = http.post("/api/v1/projects", json=project_input(), headers=headers("a")).json()["data"]["id"]
+    base = f"/api/v1/projects/{project_id}"
+    assert http.post(f"{base}/gis/analyze", json={}, headers=headers("a")).status_code == 201
+    created = http.post(f"{base}/candidates/manual", json={
+        "name": "Officer survey point", "latitude": 15.85, "longitude": 74.50,
+    }, headers=headers("a"))
+    assert created.status_code == 201, created.text
+    historical_id = created.json()["data"]["candidate_id"]
+    assert http.post(f"{base}/gis/analyze", json={}, headers=headers("a")).status_code == 201
+    latest = http.get(f"{base}/candidates", headers=headers("a")).json()["data"]["candidates"]
+    current_id = next(item["candidate_id"] for item in latest if item["source_type"] == "officer_manual")
+    generated_id = next(item["candidate_id"] for item in latest if item["source_type"] != "officer_manual")
+
+    assert http.delete(f"{base}/candidates/{historical_id}", headers=headers("a")).status_code == 409
+    assert http.delete(f"{base}/candidates/{generated_id}", headers=headers("a")).status_code == 409
+    assert http.delete(f"{base}/candidates/{current_id}", headers=headers("b")).status_code == 404
+    removed = http.delete(f"{base}/candidates/{current_id}", headers=headers("a"))
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["data"]["candidate_id"] == current_id
+    assert http.delete(f"{base}/candidates/{current_id}", headers=headers("a")).status_code == 404
+    assert all(item["candidate_id"] != current_id for item in http.get(f"{base}/candidates", headers=headers("a")).json()["data"]["candidates"])
+    assert any(item["candidate_id"] == historical_id for item in http.get(f"{base}/candidates?version=1", headers=headers("a")).json()["data"]["candidates"])
+
+    replacement = http.post(f"{base}/candidates/manual", json={
+        "name": "Replacement survey point", "latitude": 15.85, "longitude": 74.50,
+    }, headers=headers("a"))
+    assert replacement.status_code == 201, replacement.text
+    assert replacement.json()["data"]["candidate_id"] != current_id
+
+
 def test_refresh_uses_database_snapshot_when_live_and_file_sources_fail(client):
     http, _ = client
     project_id = http.post("/api/v1/projects", json=project_input(), headers=headers("a")).json()["data"]["id"]

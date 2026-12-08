@@ -39,7 +39,7 @@ function PublicPlatform() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const current = inWorkspace
-    ? { name: projectDetail ? 'Planning Project' : 'Officer Workspace', subtitle: 'Private government planning workspace' }
+    ? { name: 'Officer Workspace', subtitle: projectDetail ? '' : 'Private government planning workspace' }
     : sections.find((section) => section.name === active)!
 
   useEffect(() => {
@@ -113,8 +113,8 @@ function PublicPlatform() {
         </aside>
 
         <section className="workspace" tabIndex={0} role="region" aria-label="Main page content">
-          <header className="page-header">
-            <div><h1>{current.name}</h1><p>{current.subtitle}</p></div>
+          <header className={`page-header${projectDetail ? ' project-shell-header' : ''}`}>
+            <div><h1>{current.name}</h1>{current.subtitle && <p>{current.subtitle}</p>}</div>
             <span className="demo-badge"><i />{inWorkspace ? 'OFFICER' : active === 'National Map' ? 'BEE DATA' : active === 'Dashboard' || active === 'Gap Assessment' ? 'ANALYTICS' : 'DEMO'}</span>
           </header>
           <Suspense fallback={<div className="page-load-state" role="status"><span className="planning-spinner" /> Loading {current.name}…</div>}>

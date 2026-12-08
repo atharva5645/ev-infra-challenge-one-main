@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { CalendarDays, Database, FileUp, ShieldAlert, TrendingUp } from 'lucide-react'
 import { getVahanSummary, importVahan, listVahanDatasets, previewVahan, selectVahanDataset, type VahanDataset, type VahanPreview, type VahanSummary } from '../services/vahanApi'
 
 const number = (value: number) => value.toLocaleString('en-IN')
@@ -48,25 +49,25 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
   const dataset = summary?.dataset
   const quality = summary?.data_quality
   const maxMonth = Math.max(1, ...(summary?.monthly_registrations.map((row) => row.registrations) || []))
+  const maxYear = Math.max(1, ...(summary?.annual_registrations.map((row) => row.registrations) || []))
   return <section className="private-section vahan-section" aria-labelledby="vahan-title">
-    <h2 id="vahan-title">VAHAN Data Intelligence</h2>
-    <p>Historical EV registration flows for this project. Registrations measure activity during a period; they do not establish the current active EV population.</p>
+    <div className="vahan-heading"><span><TrendingUp size={21} aria-hidden="true" /></span><div><h2 id="vahan-title">VAHAN data</h2><small>Historical registrations · not active EV stock</small></div></div>
     {error && <p role="alert" className="private-error">{error}</p>}
     {!summary && !error && <p>Loading registration data…</p>}
     {summary && <>
       {dataset ? <div className="vahan-source">
-        <strong>{dataset.source_name}</strong> <span className="vahan-badge">{dataset.source_type === 'synthetic' ? 'Synthetic demonstration' : 'Imported — unverified'}</span>
-        <p>Version {dataset.version_number} · {dataset.date_start} to {dataset.date_end} · Registration flow</p>
-        {dataset.source_type === 'synthetic' && <p><strong>Demonstration only. Not suitable for official planning decisions.</strong></p>}
-        <details className="vahan-source-details"><summary>View source and verification details</summary>
+        <div className="vahan-source-head"><span className="vahan-source-icon"><Database size={18} aria-hidden="true" /></span><strong title={dataset.source_name}>{dataset.source_name}</strong><span className="vahan-badge">{dataset.source_type === 'synthetic' ? 'Demo · not official' : 'Import · unverified'}</span></div>
+        <details className="vahan-source-details"><summary>Source details</summary>
+          <p>Version {dataset.version_number} · {dataset.date_start} to {dataset.date_end}</p>
+          {dataset.source_type === 'synthetic' && <p>Demonstration data; do not use for official decisions.</p>}
           <p>File: {dataset.original_filename || 'No file name'} · Extraction date: {dataset.extraction_date || 'Not recorded'}</p>
           <p>Added: {new Date(dataset.created_at).toLocaleString('en-IN')} · Verification: {dataset.verification_status.replace(/_/g, ' ')}</p>
           {dataset.notes && <p>{dataset.notes}</p>}
         </details>
-      </div> : <p>No dataset covers this project geography. Import an aggregate CSV or XLSX to begin.</p>}
+      </div> : <div className="vahan-empty"><Database size={24} aria-hidden="true" /><strong>No dataset for this area</strong><span>Import aggregate registrations to see trends.</span></div>}
       {dataset && <>
-        <div className="vahan-metrics"><div><strong>{number(summary.recorded_ev_registrations || 0)}</strong><span>Registrations in selected dataset</span></div><div><strong>Unavailable</strong><span>Current active EV population</span></div><div><strong>{quality?.months_represented ?? 0}</strong><span>Months represented</span></div></div>
-        <p>{summary.current_active_ev_population_note}</p>
+        <div className="vahan-metrics"><div><span className="vahan-metric-icon registrations"><TrendingUp size={19} aria-hidden="true" /></span><strong>{number(summary.recorded_ev_registrations || 0)}</strong><span>Recorded registrations</span></div><div><span className="vahan-metric-icon months"><CalendarDays size={19} aria-hidden="true" /></span><strong>{quality?.months_represented ?? 0}</strong><span>Months covered</span></div><div><span className="vahan-metric-icon stock"><ShieldAlert size={19} aria-hidden="true" /></span><strong>Unknown</strong><span>Current active EV stock</span></div></div>
+        {summary.annual_registrations.length > 0 && <section className="vahan-chart" aria-labelledby="vahan-chart-title"><div className="vahan-chart-head"><h3 id="vahan-chart-title">Registrations by year</h3><span>Recorded flow</span></div><div className="vahan-chart-bars">{summary.annual_registrations.map((row) => <div className="vahan-chart-column" key={row.year} title={`${row.year}: ${number(row.registrations)} registrations; ${row.months_recorded} months recorded`}><strong>{number(row.registrations)}</strong><div className="vahan-chart-bar-track"><i className={row.complete_year ? '' : 'partial'} style={{ height: `${row.registrations ? Math.max(3, row.registrations / maxYear * 100) : 0}%` }} /></div><span>{row.year}</span></div>)}</div><small>Striped bars represent partial years.</small></section>}
         <details className="vahan-data-details"><summary>Explore registration breakdown</summary>
         <h3>Annual registrations</h3>
         <table className="vahan-table"><thead><tr><th>Year</th><th>Recorded registrations</th><th>Coverage</th><th>Year-on-year growth</th></tr></thead><tbody>{summary.annual_registrations.map((row) => <tr key={row.year}><td>{row.year}</td><td>{number(row.registrations)}</td><td>{row.months_recorded}/12 months {row.complete_year ? '' : '— partial'}</td><td>{row.growth_rate_pct === null ? 'Unavailable' : `${row.growth_rate_pct}%`}</td></tr>)}</tbody></table>
@@ -78,14 +79,14 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
         <p>{quality?.row_count ?? 0} rows · {quality?.months_represented ?? 0} of {quality?.total_months_in_range ?? 0} months represented · {quality?.unknown_vehicle_classes ?? 0} rows with unmapped classes</p>
         {quality?.missing_months.length ? <p>Missing months within range: {quality.missing_months.join(', ')}</p> : null}
         {quality?.warnings.length ? <ul>{quality.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : <p>No quality warnings recorded.</p>}
-        <p>{summary.methodology}</p>
+        <p>{summary.current_active_ev_population_note}</p><p>{summary.methodology}</p>
         </details>
       </>}
       <details className="vahan-data-details"><summary>Dataset versions ({datasets.length})</summary>
         {datasets.length ? <table className="vahan-table"><thead><tr><th>Version</th><th>Source</th><th>Period</th><th>Status</th><th>Selection</th></tr></thead><tbody>{datasets.map((item) => <tr key={item.dataset_id}><td>{item.version_number}</td><td>{item.source_name}</td><td>{item.date_start}–{item.date_end}</td><td>{item.source_type === 'synthetic' ? 'Synthetic' : 'Imported — unverified'}</td><td>{item.active ? 'Active' : canEdit ? <button type="button" disabled={busy} onClick={() => void chooseDataset(item.dataset_id)}>Use this version</button> : '—'}</td></tr>)}</tbody></table> : <p>No versions yet.</p>}
       </details>
     </>}
-    {canEdit && <details className="vahan-import-panel" open={!dataset}><summary>Import a registration dataset</summary><form className="private-form vahan-import" onSubmit={(event) => void importFile(event)}><h3>Import aggregate registrations</h3><p>CSV or XLSX, up to 5 MB and 10,000 rows. Required columns: state, district, year, month, vehicle category, fuel type, registration count. Optional: RTO. Only electric rows matching this project geography are accepted.</p>
+    {canEdit && <details className="vahan-import-panel" open={!dataset}><summary><FileUp size={17} aria-hidden="true" /> Import a registration dataset</summary><form className="private-form vahan-import" onSubmit={(event) => void importFile(event)}><h3>Import aggregate registrations</h3><details className="vahan-format-help"><summary>File requirements</summary><p>CSV or XLSX, up to 5 MB and 10,000 rows. Required columns: state, district, year, month, vehicle category, fuel type, registration count. Optional: RTO. Only electric rows matching this project geography are accepted.</p></details>
       <label>Dataset file<input type="file" accept=".csv,.xlsx" onChange={(event) => { setFile(event.target.files?.[0] || null); setPreview(null) }} /></label>
       <button type="button" disabled={!file || busy} onClick={() => void inspect()}>Preview and validate</button>
       {preview && <div className="vahan-preview"><strong>{preview.valid ? 'Valid for import' : 'Validation errors'}</strong><p>{preview.quality.row_count} valid rows · {preview.quality.months_represented} months represented</p>{preview.errors.length > 0 && <ul>{preview.errors.map((item, index) => <li key={index}>{item}</li>)}</ul>}{preview.quality.warnings.length > 0 && <ul>{preview.quality.warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>}<details><summary>Preview first {preview.preview.length} rows and column mapping</summary><pre>{JSON.stringify({ mapping: preview.column_mapping, rows: preview.preview }, null, 2)}</pre></details></div>}

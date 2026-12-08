@@ -1,4 +1,6 @@
 """Protected Phase 3 GIS screening and officer candidate decisions."""
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from shapely.geometry import shape
@@ -226,6 +228,27 @@ async def change_candidate(project_id: int, candidate_id: str, payload: Candidat
     return {"success": True, "data": candidate_dict(candidate)}
 
 
+@router.delete("/candidates/{candidate_id}")
+async def delete_manual_candidate(project_id: int, candidate_id: str, officer: Officer = Depends(approved_officer),
+                                  db: AsyncSession = Depends(get_db)) -> dict:
+    await _project(db, project_id, officer, edit=True)
+    candidate = (await db.execute(select(ProjectGisCandidate).where(
+        ProjectGisCandidate.project_id == project_id, ProjectGisCandidate.candidate_id == candidate_id,
+    ))).scalar_one_or_none()
+    if candidate is None:
+        raise HTTPException(404, "Candidate not found in this project.")
+    if candidate.source_type != "officer_manual":
+        raise HTTPException(409, "Only officer-added manual candidates can be removed.")
+    analysis = await latest_analysis(db, project_id)
+    if analysis is None or candidate.analysis_id != analysis.id:
+        raise HTTPException(409, "Only a manual candidate in the latest analysis can be removed.")
+    db.add(AuditEvent(actor_officer_id=officer.id, project_id=project_id, event_type="GIS_MANUAL_CANDIDATE_REMOVED",
+                      event_metadata={"candidate_id": candidate_id, "analysis_id": candidate.analysis_id}))
+    await db.delete(candidate)
+    await db.commit()
+    return {"success": True, "data": {"candidate_id": candidate_id}}
+
+
 @router.post("/candidates/manual", status_code=201)
 async def manual_candidate(project_id: int, payload: ManualCandidate, officer: Officer = Depends(approved_officer),
                            db: AsyncSession = Depends(get_db)) -> dict:
@@ -263,9 +286,8 @@ async def manual_candidate(project_id: int, payload: ManualCandidate, officer: O
     separation = min(100.0, distance * 20) if distance is not None else 0.0
     demand = cell["estimated_demand_score"]
     score = suitability_score(demand, cell["coverage_gap_score"], road, activity, separation, analysis.site_weights)
-    number = len(existing) + 1
     candidate = ProjectGisCandidate(
-        candidate_id=f"P{project_id}-GIS{analysis.version_number}-MAN{number:03d}",
+        candidate_id=f"P{project_id}-GIS{analysis.version_number}-MAN{uuid4().hex[:16].upper()}",
         analysis_id=analysis.id, project_id=project_id, name=payload.name.strip(),
         latitude=payload.latitude, longitude=payload.longitude, source_type="officer_manual",
         source_object_id=None, poi_type="officer_manual", road_access_score=road,
