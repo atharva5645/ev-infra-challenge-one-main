@@ -39,3 +39,6 @@ client_secrets.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local SQLite databases
+backend/*.db

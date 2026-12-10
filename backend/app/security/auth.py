@@ -12,7 +12,18 @@ from app.db.session import get_db
 
 DEMO_UID = "demo-officer-01"
 DEMO_EMAIL = "planner@demo.gov.in"
-AUTH_MODE = os.getenv("AUTH_MODE", "firebase").strip().lower()
+def _resolve_auth_mode() -> str:
+    explicit = os.getenv("AUTH_MODE", "").strip().lower()
+    if explicit:
+        return explicit
+    env_name = (os.getenv("ENV") or os.getenv("NODE_ENV") or "").strip().lower()
+    has_firebase = bool(os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+    if env_name != "production" and not has_firebase:
+        return "demo"
+    return "firebase"
+
+
+AUTH_MODE = _resolve_auth_mode()
 
 
 async def _demo_officer(request: Request, db: AsyncSession) -> Officer:

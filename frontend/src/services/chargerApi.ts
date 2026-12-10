@@ -17,7 +17,7 @@ import type {
   VehicleClass,
 } from '../types/station'
 import type { CandidateSite, OptimizePayload, OptimizeResponse, RequirementsPayload, RequirementsResponse } from '../types/planning'
-import type { TripCorridor, TripPlanPayload, TripPlanResponse } from '../types/trip'
+import type { GeocodeCandidate, TripCorridor, TripPlanPayload, TripPlanResponse } from '../types/trip'
 import { API_BASE } from './apiBase'
 
 export async function pingHealth(signal?: AbortSignal): Promise<void> {
@@ -319,6 +319,12 @@ export async function optimizeBudget(payload: OptimizePayload, signal?: AbortSig
   return requestJson<OptimizeResponse>('/api/v1/optimize', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   })
+}
+
+export async function geocodePlaces(query: string, signal?: AbortSignal): Promise<GeocodeCandidate[]> {
+  const params = new URLSearchParams({ q: query, limit: '5' })
+  const result = await getJson<{ success: boolean; data: GeocodeCandidate[] }>(`/api/v1/geocode?${params}`, signal)
+  return result.data
 }
 
 export async function loadTripCorridors(signal?: AbortSignal): Promise<TripCorridor[]> {

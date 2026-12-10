@@ -231,12 +231,135 @@ async def ingest_snapshot(drop_tables: bool = False):
         print(f"Successfully ingested {len(stations)} stations into database!")
 
 
+async def _sync_missing_snapshot_stations() -> None:
+    """Backfill missing BEE snapshot stations into an older partial database without touching user data."""
+    if not SNAPSHOT_PATH.exists():
+        return
+    with open(SNAPSHOT_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    stations = data.get("stations", [])
+    if not stations:
+        return
+
+    async with AsyncSessionLocal() as session:
+        existing_count = (await session.execute(select(func.count(ChargerUnified.charger_id)))).scalar_one()
+        if existing_count >= len(stations) - 10:
+            return
+
+        existing_ids = set(
+            (await session.execute(select(ChargerUnified.source_id))).scalars().all()
+        )
+        existing_src_keys = set(
+            (await session.execute(select(ChargerSourceRecord.source_record_key))).scalars().all()
+        )
+        state_rows = (await session.execute(select(State))).scalars().all()
+        state_map = {s.state_name.casefold(): s.state_code for s in state_rows}
+        district_rows = (await session.execute(select(District))).scalars().all()
+        district_map = {(d.state_code, d.district_name.casefold()): d.district_code for d in district_rows}
+
+        source_name = "EV Public Charging Stations Data till 26th October 2025"
+        added = 0
+        for st in stations:
+            st_id = st.get("id")
+            if not st_id or st_id in existing_ids:
+                continue
+            raw_lat, raw_lon = st.get("latitude"), st.get("longitude")
+            try:
+                lat = float(raw_lat)
+                lon = float(raw_lon)
+            except (TypeError, ValueError):
+                continue
+            if lat == 0.0 or lon == 0.0:
+                continue
+            if 66.0 <= lat <= 99.0 and 5.0 <= lon <= 39.0:
+                lat, lon = lon, lat
+            if not (5.0 <= lat <= 39.0 and 66.0 <= lon <= 99.0):
+                continue
+
+            s_name = (st.get("state") or "").strip()
+            st_code = state_map.get(s_name.casefold())
+            if not st_code:
+                st_code = s_name[:2].upper() if s_name else "IN"
+                if st_code not in {row.state_code for row in state_rows}:
+                    new_st = State(state_code=st_code, state_name=s_name or "India", stations_count=0, chargers_count=0, dc_stations_count=0)
+                    session.add(new_st)
+                    state_rows.append(new_st)
+                    state_map[(s_name or "India").casefold()] = st_code
+                    await session.flush()
+
+            d_name = st.get("district") or st.get("city") or "General"
+            d_code = district_map.get((st_code, d_name.casefold()))
+            if not d_code:
+                d_code = _make_district_code(st_code, d_name)
+                if d_code in {d.district_code for d in district_rows}:
+                    d_code = f"{d_code[:24]}-{added}"
+                district_map[(st_code, d_name.casefold())] = d_code
+                new_dist = District(district_code=d_code, state_code=st_code, district_name=d_name, station_count=1, city_count=1)
+                session.add(new_dist)
+                district_rows.append(new_dist)
+                await session.flush()
+
+            currents = st.get("currents") or []
+            max_kw = st.get("max_power_kw")
+            ch_type = _classify_type(currents, max_kw)
+            raw_classes = st.get("vehicle_classes") or []
+            supp_classes = _normalize_classes(raw_classes)
+
+            src_rec_id = None
+            if st_id not in existing_src_keys:
+                source_rec = ChargerSourceRecord(
+                    source_name=source_name,
+                    source_record_key=st_id,
+                    station_name=st.get("address") or f"Station {st_id}",
+                    district_code=d_code,
+                    latitude=lat,
+                    longitude=lon,
+                    charger_type=ch_type,
+                    raw_attributes=st,
+                )
+                session.add(source_rec)
+                await session.flush()
+                src_rec_id = source_rec.source_record_id
+                existing_src_keys.add(st_id)
+
+            session.add(ChargerUnified(
+                source_id=st_id,
+                station_name=st.get("address") or f"Station {st_id}",
+                district_code=d_code,
+                state_name=s_name,
+                district_name=d_name,
+                city_name=st.get("city"),
+                operator=st.get("operator"),
+                address=st.get("address"),
+                latitude=lat,
+                longitude=lon,
+                charger_type=ch_type,
+                standards=st.get("standards") or [],
+                power_kw=max_kw,
+                total_chargers=st.get("total_chargers", 1),
+                total_connectors=st.get("total_connectors", 1),
+                vehicle_classes=raw_classes,
+                supported_vehicle_classes=supp_classes,
+                source_name=source_name,
+                source_record_id=src_rec_id,
+                confidence_score=0.92,
+            ))
+            existing_ids.add(st_id)
+            added += 1
+
+        if added:
+            await session.commit()
+            print(f"Synced {added} missing BEE snapshot stations into database.")
+
+
 async def seed_database_if_empty():
     async with AsyncSessionLocal() as session:
         res = await session.execute(select(func.count(State.state_code)))
         if res.scalar_one() == 0:
             print("Database empty. Initializing and seeding...")
             await ingest_snapshot()
+            return
+    await _sync_missing_snapshot_stations()
 
 
 if __name__ == "__main__":

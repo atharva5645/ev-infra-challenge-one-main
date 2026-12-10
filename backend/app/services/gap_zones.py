@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import math
 from typing import Any
-from app.services.trip_planner import list_corridors, calculate_trip_plan, haversine_km
-from app.models.trip import TripPlanRequest
+from app.services.station_match import haversine_km
+from app.services.trip_planner import corridor_dead_zone_candidates, list_corridors
 
 
 # Representative geographic centers for key districts to support deficit zone mapping
@@ -80,42 +80,31 @@ def compute_real_gap_zones(
         if state and state not in corr_states:
             continue
 
-        req = TripPlanRequest(
-            corridor_id=corr["id"],
-            origin=corr["origin"],
-            destination=corr["destination"],
-            vehicle_class="4W",
-            battery_capacity_kwh=50.0,
-            starting_soc_pct=90.0,
-            reserve_pct=15.0,
-            consumption_kwh_per_100km=16.0,
-            station_search_distance_km=30.0,
-        )
-
-        plan = calculate_trip_plan(req, corr, stations, [])
-        dead_zones = plan.get("dead_zones", [])
+        dead_zones = corridor_dead_zone_candidates(corr, stations, search_distance_km=30.0)
         for dz in dead_zones:
-            center_lat = dz.get("center_latitude")
-            center_lon = dz.get("center_longitude")
-            gap_km = dz.get("gap_length_km", 45.0)
+            center_lat = dz.get("latitude")
+            center_lon = dz.get("longitude")
+            from_km = float(dz.get("segment_start_km", 0.0))
+            to_km = float(dz.get("segment_end_km", 0.0))
+            gap_km = max(0.0, to_km - from_km) or 45.0
             if center_lat and center_lon:
                 # Radius in meters proportional to the corridor dead zone length
                 radius_m = min(40000, max(18000, int(gap_km * 450)))
-                zone_id = f"GAP-CORR-{corr['id']}-{int(dz.get('from_km', 0))}"
+                zone_id = f"GAP-CORR-{corr['id']}-{int(from_km)}"
                 zones.append({
                     "id": zone_id,
-                    "name": f"{corr['name']} ({int(dz.get('from_km', 0))}-{int(dz.get('to_km', 0))} km)",
+                    "name": f"{corr['name']} ({int(from_km)}-{int(to_km)} km)",
                     "type": "corridor_dead_zone",
                     "severity": "Critical Highway Dead Zone" if gap_km >= 60 else "High Corridor Gap",
-                    "state": corr_states[0] if corr_states else "Interstate",
-                    "district": f"Corridor KM {int(dz.get('from_km', 0))}",
+                    "state": state if (state and state in corr_states) else (corr_states[0] if corr_states else "Interstate"),
+                    "district": f"Corridor KM {int(from_km)}",
                     "center": [round(center_lat, 5), round(center_lon, 5)],
                     "radius": radius_m,
                     "gap_distance_km": round(gap_km, 1),
                     "chargers_in_zone": 0,
                     "color": "#ef4444" if gap_km >= 60 else "#f97316",
                     "note": f"Unserved {gap_km:.1f} km highway stretch with no high-power DC fast chargers within 30 km.",
-                    "recommendation": f"Prioritize dual-gun 60 kW+ DC fast charger at highway milepost KM {int((dz.get('from_km', 0) + dz.get('to_km', 0)) / 2)}.",
+                    "recommendation": f"Prioritize dual-gun 60 kW+ DC fast charger at highway milepost KM {int((from_km + to_km) / 2)}.",
                     "source": "Trip Planner Highway Network Analysis",
                 })
 

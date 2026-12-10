@@ -194,6 +194,14 @@ EV-infra-main/
 - **Python 3.11+** (Python 3.13 recommended)
 - **Node.js 18+** & **npm**
 
+### Local setup
+Copy both `.env.example` files to `.env`, then run `npm run dev` from the repository root:
+```powershell
+Copy-Item backend\.env.example backend\.env
+Copy-Item frontend\.env.example frontend\.env
+npm run dev
+```
+
 ---
 
 ### Option A: 1-Click Launch (Windows)

@@ -3,7 +3,15 @@ import * as firebase from './auth/firebaseAuthService'
 import type { User as FirebaseUser } from '@firebase/auth'
 import { API_BASE } from './apiBase'
 
-export const authMode = import.meta.env.VITE_AUTH_MODE === 'demo' ? 'demo' : 'firebase'
+const explicitAuthMode = (import.meta.env.VITE_AUTH_MODE || '').trim().toLowerCase()
+const isProd = Boolean(import.meta.env.PROD) || import.meta.env.MODE === 'production'
+export const authMode: 'demo' | 'firebase' = explicitAuthMode === 'demo'
+  ? 'demo'
+  : explicitAuthMode === 'firebase'
+    ? 'firebase'
+    : (!isProd && !firebase.configured)
+      ? 'demo'
+      : 'firebase'
 export const authConfigured = authMode === 'demo' || firebase.configured
 export type AuthUser = demo.DemoUser | FirebaseUser
 

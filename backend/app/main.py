@@ -59,7 +59,8 @@ from app.services.gap_assessment import calculate_gap_assessment
 from app.services.gap_zones import compute_real_gap_zones
 from app.services.hex_analytics import compute_hex_metrics
 from app.services.requirements_estimator import calculate_requirements
-from app.services.trip_planner import calculate_trip_plan, find_corridor, haversine_km, list_corridors
+from app.services.station_match import haversine_km
+from app.services.trip_planner import corridor_dead_zone_candidates, list_corridors
 from app.services.vahan_validation import district_matches
 
 
@@ -338,7 +339,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from app.routers import admin as admin_router, projects as projects_router, vahan as vahan_router, project_gis as project_gis_router, project_budget as project_budget_router, project_reports as project_reports_router
+from app.routers import admin as admin_router, projects as projects_router, vahan as vahan_router, project_gis as project_gis_router, project_budget as project_budget_router, project_reports as project_reports_router, trip as trip_router
 
 app.include_router(projects_router.router)
 app.include_router(admin_router.router)
@@ -346,6 +347,7 @@ app.include_router(vahan_router.router)
 app.include_router(project_gis_router.router)
 app.include_router(project_budget_router.router)
 app.include_router(project_reports_router.router)
+app.include_router(trip_router.router)
 
 
 async def _get_upstream_json(
@@ -1083,74 +1085,7 @@ async def run_budget_optimization(request: OptimizeRequest) -> dict[str, Any]:
 
 
 
-@app.get("/api/v1/trip/corridors", response_model=TripCorridorsResponse, tags=["trip planning"])
-async def trip_corridors() -> dict[str, Any]:
-    """Return the illustrative corridors available when live routing is not configured."""
-    return {
-        "success": True,
-        "data": list_corridors(),
-        "meta": ExplainabilityMeta(
-            data_sources=[BEE_DATA_SOURCE, DataSourceItem(name="Representative Highway Corridor Models", type="derived_calculation")],
-            assumptions_used=["Corridors represent key national inter-city highway segments."],
-            generated_at=datetime.now(timezone.utc).isoformat(),
-        ),
-    }
-
-
-@app.post("/api/v1/trip/plan", response_model=TripPlanResponse, tags=["trip planning"])
-async def plan_trip(request: TripPlanRequest) -> dict[str, Any]:
-    corridor = find_corridor(request.corridor_id)
-    if corridor is None:
-        raise HTTPException(status_code=404, detail="Choose one of the available representative corridors.")
-    if request.origin.casefold() != corridor["origin"].casefold() or request.destination.casefold() != corridor["destination"].casefold():
-        raise HTTPException(status_code=422, detail="Origin and destination must match the selected representative corridor.")
-
-    stations: list[dict[str, Any]] = []
-    state_samples: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    for state in corridor["states"]:
-        params: dict[str, str | int] = {"state": state, "page": 1, "limit": 100, "location_quality": "ok"}
-        try:
-            envelope = _validate_envelope(await _get_upstream_json("/v1/stations", params))
-            loaded_for_state = 0
-            for raw_station in envelope.data:
-                try:
-                    stations.append(_normalize_station(raw_station))
-                    loaded_for_state += 1
-                except HTTPException:
-                    warnings.append(f"Some station rows for {state} failed normalization and were skipped.")
-            total = envelope.meta.get("total")
-            total_pages = envelope.meta.get("total_pages")
-            if not isinstance(total, int) or total < 0 or not isinstance(total_pages, int) or total_pages < 0:
-                warnings.append(f"Station paging totals for {state} were unavailable; only loaded records are counted.")
-                total, total_pages = loaded_for_state, 1 if loaded_for_state else 0
-            state_samples.append({"state": state, "records_loaded": loaded_for_state, "total_matching_records": total, "total_pages": total_pages})
-            if total > loaded_for_state:
-                warnings.append(f"{state}: analyzed page 1 of {total_pages} ({loaded_for_state} loaded of {total} matching records); other stations may be missing from corridor coverage.")
-        except HTTPException as exc:
-            warnings.append(f"Station directory data for {state} could not be loaded ({exc.status_code}); trip energy is still calculated, but stop and coverage results are incomplete.")
-            state_samples.append({"state": state, "records_loaded": 0, "total_matching_records": 0, "total_pages": 0})
-
-    result = calculate_trip_plan(request, corridor, stations, state_samples, warnings)
-    return {
-        "success": True,
-        "data": result,
-        "meta": {
-            "station_source": SOURCE_NAME,
-            "snapshot_date": SNAPSHOT_DATE,
-            "station_sample_scope": "At most page 1 (100 valid-coordinate records) for each state on the selected corridor; responses use the existing one-hour upstream cache.",
-            "limitations": [
-                "No live road-routing provider is configured; the displayed path is a representative corridor simulation.",
-                "Station rows are directory records, not live charger operational or availability status.",
-                "Station candidates and coverage checks are limited to the sampled first page per corridor state.",
-                "Vehicle compatibility can be missing or broad in the source; compatibility is not live or independently verified.",
-                "Detour distance is a straight-line proxy; exact road access, route geometry, elevation, charging time and energy demand are unavailable.",
-            ],
-            "data_sources": [BEE_DATA_SOURCE, DataSourceItem(name="Representative Highway Corridor Models", type="derived_calculation")],
-            "assumptions_used": result["assumptions"],
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-        },
-    }
+# Trip planning routes are mounted via app.routers.trip
 
 
 
@@ -1324,24 +1259,12 @@ async def get_candidate_sites(
 
     if include_corridor_dead_zones:
         corridors = list_corridors()
+        async with AsyncSessionLocal() as session:
+            st_list, _, _ = await query_chargers(session, limit=100)
         for corr in corridors:
             if state and state not in corr.get("states", []):
                 continue
-            req = TripPlanRequest(
-                corridor_id=corr["id"],
-                origin=corr["origin"],
-                destination=corr["destination"],
-                vehicle_class="4W",
-                battery_capacity_kwh=50.0,
-                starting_soc_pct=90.0,
-                reserve_pct=15.0,
-                consumption_kwh_per_100km=16.0,
-                station_search_distance_km=35.0,
-            )
-            async with AsyncSessionLocal() as session:
-                st_list, _, _ = await query_chargers(session, limit=100)
-            plan = calculate_trip_plan(req, corr, st_list, [])
-            for dz in plan.get("candidate_dead_zone_sites", []):
+            for dz in corridor_dead_zone_candidates(corr, st_list):
                 sites.append(dz)
 
     meta = ExplainabilityMeta(
