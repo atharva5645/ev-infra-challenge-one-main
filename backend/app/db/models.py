@@ -8,6 +8,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -185,6 +186,8 @@ class Project(Base):
     state = Column(String(100), nullable=False)
     district = Column(String(120), nullable=True)
     geography_reference = Column(String(200), nullable=True)
+    planning_boundary_geojson = Column(JSON, nullable=True)
+    settings = Column(JSON, nullable=True)
     objective = Column(Text, nullable=False)
     target_year = Column(Integer, nullable=False)
     budget_paise = Column(BigInteger, nullable=False)
@@ -340,6 +343,71 @@ class ProjectGisCandidate(Base):
     pending_verification = Column(JSON, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     __table_args__ = (UniqueConstraint("analysis_id", "source_object_id", name="uq_gis_source_object"),)
+
+
+class CostAssumption(Base):
+    __tablename__ = "cost_assumptions"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    item_code = Column(String(80), nullable=False)
+    category = Column(String(40), nullable=False)
+    name = Column(String(160), nullable=False)
+    unit = Column(String(40), nullable=False)
+    unit_cost_paise = Column(BigInteger, nullable=False)
+    source = Column(String(200), nullable=False)
+    source_reference = Column(String(500), nullable=True)
+    effective_date = Column(Date, nullable=True)
+    verification_status = Column(String(40), nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (UniqueConstraint("project_id", "version", "item_code", name="uq_cost_item_version"),)
+
+
+class SiteBudgetPlan(Base):
+    __tablename__ = "site_budget_plans"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    candidate_id = Column(String(100), nullable=False)
+    charger_configuration = Column(JSON, nullable=False)
+    cost_assumption_version = Column(Integer, nullable=False)
+    estimate = Column(JSON, nullable=False)
+    included = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (UniqueConstraint("project_id", "candidate_id", name="uq_site_budget_candidate"),)
+
+
+class BudgetScenario(Base):
+    __tablename__ = "budget_scenarios"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(160), nullable=False)
+    budget_paise = Column(BigInteger, nullable=False)
+    result = Column(JSON, nullable=False)
+    created_by_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class PlanningReport(Base):
+    __tablename__ = "planning_reports"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    version_number = Column(Integer, nullable=False)
+    report_code = Column(String(40), nullable=False)
+    project_revision = Column(Integer, nullable=False)
+    vahan_dataset_id = Column(String(100), nullable=False)
+    vahan_dataset_version = Column(Integer, nullable=False)
+    gis_analysis_id = Column(String(100), nullable=False)
+    gis_analysis_version = Column(Integer, nullable=False)
+    budget_scenario_id = Column(Integer, ForeignKey("budget_scenarios.id"), nullable=False)
+    cost_assumption_version = Column(Integer, nullable=False)
+    generated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    generated_by_officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False)
+    status = Column(String(16), nullable=False, default="draft")
+    snapshot = Column(JSON, nullable=False)
+    pdf_sha256 = Column(String(64), nullable=False)
+    pdf_bytes = Column(LargeBinary, nullable=False)
+    __table_args__ = (UniqueConstraint("project_id", "version_number", name="uq_project_report_version"),)
 
 
 class ProjectGisPoiSnapshot(Base):

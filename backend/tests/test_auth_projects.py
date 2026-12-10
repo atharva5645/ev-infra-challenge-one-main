@@ -4,13 +4,14 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from app.db.models import AuditEvent, Officer
 from app.db.session import Base, get_db
 from app.main import app
+from migrations import phase33_project_settings
 
 
 @pytest.fixture
@@ -54,12 +55,75 @@ def project_input():
     return {"name": "Belagavi EV Infrastructure 2030", "geography_type": "district", "state": "Karnataka", "district": "Belagavi", "geography_reference": None, "objective": "Meet future EV demand", "target_year": 2030, "budget_paise": 5_000_000_000}
 
 
+def test_project_settings_migration_is_additive_and_repeatable(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    monkeypatch.setattr(phase33_project_settings, "engine", engine)
+
+    async def check():
+        async with engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT)"))
+            await connection.execute(text("INSERT INTO projects (id, name) VALUES (1, 'Existing')"))
+        await phase33_project_settings.migrate()
+        await phase33_project_settings.migrate()
+        async with engine.connect() as connection:
+            columns = await connection.run_sync(lambda sync: {item["name"] for item in inspect(sync).get_columns("projects")})
+            row = (await connection.execute(text("SELECT name FROM projects WHERE id = 1"))).scalar_one()
+        await engine.dispose()
+        return columns, row
+
+    columns, row = asyncio.run(check())
+    assert "settings" in columns and row == "Existing"
+
+
 def test_auth_approval_and_token_rejection(client):
     http, _ = client
     assert http.get("/api/v1/projects").status_code == 401
     assert http.get("/api/v1/projects", headers=headers("expired")).status_code == 401
     assert http.get("/api/v1/projects", headers=headers("pending")).status_code == 403
     assert http.get("/api/v1/me", headers=headers("pending")).json()["data"]["approval_status"] == "pending"
+
+
+def test_project_settings_and_owner_member_management(client):
+    http, maker = client
+    created = http.post("/api/v1/projects", json=project_input(), headers=headers("a")).json()["data"]
+    project_id = created["id"]
+    settings = created["settings"]
+    assert settings["analysis"]["resolution"] == 6
+    assert settings["map"]["view_mode"] == "2d"
+    settings["map"]["view_mode"] = "3d"
+    settings["map"]["layers"]["borderChargers"] = False
+    settings["analysis"]["gap_weights"] = {
+        "charger_scarcity": .5, "charger_distance": .2, "road_access": .2, "activity_demand": .1}
+    saved = http.patch(f"/api/v1/projects/{project_id}/settings",
+                       json={"revision": created["revision"], "settings": settings}, headers=headers("a"))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["data"]["settings"] == settings
+    assert http.get(f"/api/v1/projects/{project_id}", headers=headers("a")).json()["data"]["settings"] == settings
+    assert http.patch(f"/api/v1/projects/{project_id}/settings",
+                      json={"revision": created["revision"], "settings": settings}, headers=headers("a")).status_code == 409
+    bad = {**settings, "analysis": {**settings["analysis"], "gap_weights": {**settings["analysis"]["gap_weights"], "charger_scarcity": .9}}}
+    assert http.patch(f"/api/v1/projects/{project_id}/settings",
+                      json={"revision": saved.json()["data"]["revision"], "settings": bad}, headers=headers("a")).status_code == 422
+
+    invite = http.post(f"/api/v1/projects/{project_id}/members",
+                       json={"email": "B@example.org", "project_role": "viewer"}, headers=headers("a"))
+    assert invite.status_code == 201, invite.text
+    assert http.get(f"/api/v1/projects/{project_id}", headers=headers("b")).json()["data"]["access"] == "viewer"
+    assert http.get(f"/api/v1/projects/{project_id}/members", headers=headers("b")).status_code == 404
+    assert http.patch(f"/api/v1/projects/{project_id}/settings",
+                      json={"revision": saved.json()["data"]["revision"], "settings": settings}, headers=headers("b")).status_code == 404
+    role = http.patch(f"/api/v1/projects/{project_id}/members/3", json={"project_role": "editor"}, headers=headers("a"))
+    assert role.status_code == 200
+    assert http.get(f"/api/v1/projects/{project_id}", headers=headers("b")).json()["data"]["access"] == "editor"
+    assert http.patch(f"/api/v1/projects/{project_id}/settings",
+                      json={"revision": saved.json()["data"]["revision"], "settings": settings}, headers=headers("b")).status_code == 200
+    assert http.delete(f"/api/v1/projects/{project_id}/members/3", headers=headers("a")).status_code == 200
+    assert http.get(f"/api/v1/projects/{project_id}", headers=headers("b")).status_code == 404
+
+    async def events():
+        async with maker() as session:
+            return (await session.execute(select(AuditEvent.event_type))).scalars().all()
+    assert {"PROJECT_SETTINGS_UPDATED", "PROJECT_MEMBER_ADDED", "PROJECT_MEMBER_ROLE_UPDATED", "PROJECT_MEMBER_REMOVED"}.issubset(set(asyncio.run(events())))
 
 
 def test_owner_isolation_assignment_revocation_and_audit(client):

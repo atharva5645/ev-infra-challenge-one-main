@@ -281,6 +281,10 @@ async def lifespan(app: FastAPI):
     from migrations.phase2_vahan_data import migrate as migrate_vahan
     from migrations.phase3_gis_analysis import migrate as migrate_gis
     from migrations.phase31_candidate_reliability import migrate as migrate_candidate_reliability
+    from migrations.phase32_planning_boundaries import migrate as migrate_planning_boundaries
+    from migrations.phase33_project_settings import migrate as migrate_project_settings
+    from migrations.phase4_budget import migrate as migrate_project_budget
+    from migrations.phase5_reports import migrate as migrate_reports
     from app.db.session import Base, engine
     from sqlalchemy import inspect
     # A brand-new local SQLite database needs the legacy public tables before
@@ -301,6 +305,10 @@ async def lifespan(app: FastAPI):
     await migrate_vahan()
     await migrate_gis()
     await migrate_candidate_reliability()
+    await migrate_planning_boundaries()
+    await migrate_project_settings()
+    await migrate_project_budget()
+    await migrate_reports()
 
     app.state.upstream_client = httpx.AsyncClient(
         base_url=UPSTREAM_BASE_URL,
@@ -330,12 +338,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from app.routers import admin as admin_router, projects as projects_router, vahan as vahan_router, project_gis as project_gis_router
+from app.routers import admin as admin_router, projects as projects_router, vahan as vahan_router, project_gis as project_gis_router, project_budget as project_budget_router, project_reports as project_reports_router
 
 app.include_router(projects_router.router)
 app.include_router(admin_router.router)
 app.include_router(vahan_router.router)
 app.include_router(project_gis_router.router)
+app.include_router(project_budget_router.router)
+app.include_router(project_reports_router.router)
 
 
 async def _get_upstream_json(

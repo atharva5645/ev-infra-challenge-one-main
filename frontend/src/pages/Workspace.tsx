@@ -25,7 +25,15 @@ export default function Workspace({ embedded = false }: { embedded?: boolean }) 
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [deleteName, setDeleteName] = useState('')
   useEffect(() => { void listProjects().then(setProjects).catch((reason: Error) => setError(reason.message)) }, [])
-  useEffect(() => { void getGisGeographies().then(setGeographies).catch(() => {}) }, [])
+  useEffect(() => { void getGisGeographies().then((items) => {
+    setGeographies(items)
+    setForm((current) => {
+      const state = items.find((item) => item.name.toLowerCase() === current.state.trim().toLowerCase())
+      if (!state) return { ...current, state: '', district: null }
+      const district = state.districts.find((item) => item.toLowerCase() === current.district?.trim().toLowerCase())
+      return { ...current, state: state.name, district: current.geography_type === 'district' ? district || null : current.district }
+    })
+  }).catch(() => {}) }, [])
   const districts = geographies.find((item) => item.name.toLowerCase() === form.state.trim().toLowerCase())?.districts || []
   function change<K extends keyof ProjectInput>(key: K, value: ProjectInput[K]) { setForm((previous) => ({ ...previous, [key]: value })) }
   async function submit(event: FormEvent) {
@@ -37,7 +45,7 @@ export default function Workspace({ embedded = false }: { embedded?: boolean }) 
       const paise = BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2))
       if (paise > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Budget exceeds the supported amount.')
       const project = await createProject({ ...form, budget_paise: Number(paise), district: form.district || null, geography_reference: form.geography_reference || null })
-      navigate(`/workspace/projects/${project.id}`)
+      navigate(`/workspace/projects/${project.id}${['city', 'highway_corridor', 'custom'].includes(project.geography_type) ? '?tab=gis' : ''}`)
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create project.') }
     finally { setBusy(false) }
   }
@@ -60,11 +68,14 @@ export default function Workspace({ embedded = false }: { embedded?: boolean }) 
     {creating && <form className="private-form workspace-create-form" onSubmit={(event) => void submit(event)}>
       <h3>New planning project</h3>
       <label>Project Name<input required minLength={3} maxLength={200} value={form.name} onChange={(e) => change('name', e.target.value)} placeholder="Belagavi EV Infrastructure 2030" /></label>
-      <label>Geography Type<select value={form.geography_type} onChange={(e) => change('geography_type', e.target.value)}><option value="state">State</option><option value="district">District</option><option value="city">City</option><option value="highway_corridor">Highway Corridor</option><option value="custom">Custom</option></select></label>
-      <label>State<input required list="gis-state-options" value={form.state} onChange={(e) => change('state', e.target.value)} /></label>
-      <datalist id="gis-state-options">{geographies.map((item) => <option key={item.name} value={item.name} />)}</datalist>
-      <label>District / Region<input list="gis-district-options" value={form.district || ''} onChange={(e) => change('district', e.target.value)} /></label>
-      <datalist id="gis-district-options">{districts.map((item) => <option key={item} value={item} />)}</datalist>
+      <label>Geography Type<select value={form.geography_type} onChange={(e) => setForm((current) => ({ ...current, geography_type: e.target.value, district: e.target.value === 'state' ? null : current.district }))}><option value="state">State</option><option value="district">District</option><option value="city">City</option><option value="highway_corridor">Highway Corridor</option><option value="custom">Custom</option></select></label>
+      <label>State{geographies.length > 0
+        ? <select required value={form.state} onChange={(e) => setForm((current) => ({ ...current, state: e.target.value, district: null }))}><option value="">Choose a state</option>{geographies.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select>
+        : <input required value={form.state} onChange={(e) => change('state', e.target.value)} />}</label>
+      {form.geography_type === 'district' ? <label>District{geographies.length > 0
+        ? <select required value={form.district || ''} onChange={(e) => change('district', e.target.value)}><option value="">Choose a district</option>{districts.map((item) => <option key={item} value={item}>{item}</option>)}</select>
+        : <input required value={form.district || ''} onChange={(e) => change('district', e.target.value)} />}</label>
+        : form.geography_type !== 'state' && <label>{form.geography_type === 'city' ? 'City name' : form.geography_type === 'highway_corridor' ? 'Corridor name' : 'Area name'}<input required value={form.district || ''} onChange={(e) => change('district', e.target.value)} /></label>}
       {form.geography_type === 'district' && <p className="private-form-hint">Choose a source-listed district for GIS screening. Newer districts may not yet have a validated source polygon.</p>}
       <label className="workspace-form-wide">Objective<textarea required minLength={3} value={form.objective} onChange={(e) => change('objective', e.target.value)} placeholder="Meet future EV demand" /></label>
       <label>Target Year<input type="number" min="2026" max="2100" required value={form.target_year} onChange={(e) => change('target_year', Number(e.target.value))} /></label>

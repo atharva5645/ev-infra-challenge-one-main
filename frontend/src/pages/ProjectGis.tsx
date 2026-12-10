@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import ProjectGisMap, { type GisVisibility } from './ProjectGisMap'
 import ProjectGisOverview from './ProjectGisOverview'
+import type { ProjectSettings } from '../services/projectsApi'
 import './projectGis.css'
 import { addManualGisCandidate, deleteManualGisCandidate, getGisAnalyses, getGisAnalysis, getGisCandidates, getGisGaps, getGisLayers,
   getGisSourceStatus, refreshGisCandidates, runGisAnalysis, updateGisCandidate,
   type GisAnalysis, type GisCandidate, type GisCell, type GisLayers, type GisSourceStatus } from '../services/gisApi'
 
-const initialVisibility: GisVisibility = { boundary: true, chargers: true, borderChargers: true, gaps: true, roads: false, candidates: true, pois: false }
+const initialVisibility: GisVisibility = { boundary: true, districts: true, chargers: true, borderChargers: true, gaps: true, roads: false, candidates: true, pois: false }
 const count = (value: number) => value.toLocaleString('en-IN')
 const readableDate = (value?: string | null) => value && !Number.isNaN(Date.parse(value)) ? new Date(value).toLocaleString('en-IN') : 'Unavailable'
 
-export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectId: number; canEdit: boolean; budgetInr: number }) {
+export default function ProjectGis({ projectId, canEdit, budgetInr, preferences }: { projectId: number; canEdit: boolean; budgetInr: number; preferences: ProjectSettings }) {
   const [layers, setLayers] = useState<GisLayers | null>(null)
   const [analysis, setAnalysis] = useState<GisAnalysis | null>(null)
   const [versions, setVersions] = useState<GisAnalysis[]>([])
@@ -22,7 +23,7 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
   const [pendingRemoval, setPendingRemoval] = useState<GisCandidate | null>(null)
   const [removeError, setRemoveError] = useState('')
   const cancelRemovalRef = useRef<HTMLButtonElement | null>(null)
-  const [visibility, setVisibility] = useState(initialVisibility)
+  const [visibility, setVisibility] = useState<GisVisibility>(preferences.map.layers || initialVisibility)
   const [picked, setPicked] = useState<{ latitude: number; longitude: number } | null>(null)
   const [manualPicking, setManualPicking] = useState(false)
   const [manualName, setManualName] = useState('')
@@ -44,9 +45,11 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
         throw reason
       }),
     ])
-    setLayers(nextLayers); setVersions(nextVersions); setAnalysis(nextAnalysis); setCells(nextGaps.cells); setCandidates(nextCandidates.candidates)
+    const changedArea = version === undefined && nextLayers.analysis_geography_matches_project === false
+    setLayers(nextLayers); setVersions(nextVersions); setAnalysis(changedArea ? null : nextAnalysis)
+    setCells(changedArea ? [] : nextGaps.cells); setCandidates(changedArea ? [] : nextCandidates.candidates)
     setSourceStatus(nextStatus)
-    setSelected((current) => nextCandidates.candidates.find((candidate) => candidate.candidate_id === current?.candidate_id) || null)
+    setSelected((current) => changedArea ? null : nextCandidates.candidates.find((candidate) => candidate.candidate_id === current?.candidate_id) || null)
   }, [projectId])
   useEffect(() => {
     setLoading(true)
@@ -127,22 +130,24 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
         {!analysis && <p className="project-gis-notice">Run analysis to see coverage gaps and candidate sites.</p>}
         {analysis && layers.analysis_geography_matches_project === false && <p className="project-gis-update-note" role="status"><strong>Area changed.</strong> Update the analysis to use the current boundary.</p>}
         {analysis && layers.analysis_geography_matches_project !== false && !analysis.source_metadata.charger_directory?.border_context_km && <p className="project-gis-update-note" role="status"><strong>Update recommended.</strong> This saved analysis has not counted nearby chargers across the border in its scores.</p>}
-        {versions.length > 1 && <label className="project-gis-version">Analysis version <select value={viewVersion ?? ''} onChange={(event) => setViewVersion(event.target.value ? Number(event.target.value) : undefined)}><option value="">Latest version</option>{versions.map((item) => <option value={item.version_number} key={item.analysis_id}>Version {item.version_number} ({new Date(item.created_at).toLocaleDateString('en-IN')})</option>)}</select></label>}
         {layers.data_status === 'osm_snapshot_unavailable' && <p className="project-gis-update-note" role="status"><strong>Map data unavailable.</strong> Update the analysis to retry roads and activity points.</p>}
         <details className="project-gis-layer-panel"><summary>Map layers</summary><div className="project-gis-layers" aria-label="Map layers">{([
-          ['boundary', 'State / district boundary'], ['chargers', `Chargers inside (${layers.chargers.length})`],
+          ['boundary', 'State / district boundary'],
+          ...(layers.district_boundaries?.features.length ? [['districts', 'District boundaries'] as [keyof GisVisibility, string]] : []),
+          ['chargers', `Chargers inside (${layers.chargers.length})`],
           ['borderChargers', `Nearby across border (${layers.nearby_chargers.length})`], ['gaps', 'Gap cells'],
           ['candidates', `Candidates (${activeCandidates.length} active)`], ['roads', 'Major roads'], ['pois', 'Activity POIs (zoom 11+)'],
         ] as [keyof GisVisibility, string][]).map(([key, label]) => <label key={key}><input type="checkbox" checked={visibility[key]} onChange={() => toggle(key)} />{label}</label>)}</div></details>
         <ProjectGisMap key={`${projectId}-${layers.boundary.metadata?.shape_id || layers.boundary.metadata?.source_boundary_name || ''}`} layers={layers} cells={cells} candidates={candidates} selected={selected} onSelect={selectCandidate}
           onRemove={canEdit && viewingLatest ? requestRemoval : undefined} budgetInr={budgetInr}
-          visibility={visibility} picked={picked} onPick={canEdit && analysis && viewingLatest && layers.analysis_geography_matches_project !== false && manualPicking ? (point) => { setPicked(point); setManualPicking(false) } : undefined}
+          visibility={visibility} preferences={preferences.map} picked={picked} onPick={canEdit && analysis && viewingLatest && layers.analysis_geography_matches_project !== false && manualPicking ? (point) => { setPicked(point); setManualPicking(false) } : undefined}
           candidateNotice={!analysis ? 'Run GIS analysis to generate candidate sites.' : activeCandidates.length === 0 && analysis.source_metadata.data_status === 'osm_snapshot_unavailable' ? 'No candidate sites in this version: mapped POIs were unavailable when it ran.' : activeCandidates.length === 0 ? 'No active candidate sites passed screening in this version.' : null} />
-        <div className="project-gis-legend"><span><i className="gis-legend-charger" />Charger inside</span><span><i className="gis-legend-border-charger" />Charger across border</span><span><i className="gis-legend-gap" />High gap</span><span><i className="gis-legend-candidate gis-legend-site" />Potential site</span><span><i className="gis-legend-shortlist gis-legend-site" />Shortlisted</span><span><i className="gis-legend-rejected gis-legend-site" />Inactive</span><span><i className="gis-legend-manual gis-legend-site" />Manual</span></div>
+        <div className="project-gis-legend" aria-label="Map marker key"><strong>Map key</strong><div><span><i className="gis-legend-charger" />Charger inside</span><span><i className="gis-legend-border-charger" />Across border</span><span><i className="gis-legend-candidate gis-legend-site" />Potential site</span><span><i className="gis-legend-shortlist gis-legend-site" />Shortlisted</span><span><i className="gis-legend-rejected gis-legend-site" />Inactive</span><span><i className="gis-legend-manual gis-legend-site" />Manual</span></div></div>
+        {versions.length > 1 && <details className="project-gis-source-status"><summary>Analysis history</summary><label className="project-gis-version">Analysis version <select value={viewVersion ?? ''} onChange={(event) => setViewVersion(event.target.value ? Number(event.target.value) : undefined)}><option value="">Latest version</option>{versions.map((item) => <option value={item.version_number} key={item.analysis_id}>Version {item.version_number} ({new Date(item.created_at).toLocaleDateString('en-IN')})</option>)}</select></label></details>}
         {sourceStatus && viewingLatest && <details className="project-gis-source-status" aria-label="GIS data status"><summary>Analysis details and data sources</summary>
           <div className="project-gis-source-head"><div><strong>GIS data status</strong><small>Latest analysis sources and candidate refresh</small></div>{canEdit && analysis && <button type="button" onClick={() => void retryCandidates()} disabled={busy}>{busy ? 'Retrying…' : 'Retry candidate generation'}</button>}</div>
           {analysis && <p className="project-gis-source-context">Updated {new Date(analysis.created_at).toLocaleString('en-IN')} · {count(analysis.summary.gap_cells)} coverage cells · {count(analysis.summary.candidate_pois_analyzed)} mapped locations screened. Scores are planning estimates; sites need field verification.</p>}
-          <div className="project-gis-source-grid"><div><span>Boundary</span><strong>Verified snapshot</strong><small>{sourceStatus.boundary.name}</small></div><div><span>Known chargers</span><strong>{count(sourceStatus.known_chargers.count)} records</strong><small>Directory snapshot</small></div><div><span>OSM POIs</span><strong>{sourceStatus.osm_pois.status}</strong><small>{count(sourceStatus.osm_pois.feature_count)} features · {readableDate(sourceStatus.osm_pois.retrieved_at)}</small></div><div><span>Generated candidates</span><strong>{count(sourceStatus.candidates.count)} · {sourceStatus.candidates.status}</strong><small>Updated {readableDate(sourceStatus.candidates.last_updated_at)}</small></div></div>
+          <div className="project-gis-source-grid"><div><span>Boundary</span><strong>{sourceStatus.boundary.status === 'officer_defined_not_field_surveyed' ? 'Officer-defined' : 'Source polygon'}</strong><small>{sourceStatus.boundary.name}</small></div><div><span>Known chargers</span><strong>{count(sourceStatus.known_chargers.count)} records</strong><small>Directory snapshot</small></div><div><span>OSM POIs</span><strong>{sourceStatus.osm_pois.status}</strong><small>{count(sourceStatus.osm_pois.feature_count)} features · {readableDate(sourceStatus.osm_pois.retrieved_at)}</small></div><div><span>Generated candidates</span><strong>{count(sourceStatus.candidates.count)} · {sourceStatus.candidates.status}</strong><small>Updated {readableDate(sourceStatus.candidates.last_updated_at)}</small></div></div>
           {sourceStatus.osm_pois.status === 'stale' && <p>Cached OSM data may be stale. Check locations before using them for planning.</p>}
           {sourceStatus.candidates.status === 'unavailable' && <p>Candidate generation unavailable: {sourceStatus.candidates.message} Known charger and gap layers remain available.</p>}
         </details>}
@@ -153,13 +158,6 @@ export default function ProjectGis({ projectId, canEdit, budgetInr }: { projectI
             <div><button type="button" onClick={() => { setPicked(null); setManualPicking(false) }}>Cancel</button><button type="submit" className="private-primary" disabled={busy}>Add manual candidate</button></div>
           </form> : <button type="button" className="project-manual-pick" onClick={() => setManualPicking((active) => !active)}>{manualPicking ? 'Cancel point selection' : 'Choose point on map'}</button>}
         </details>}
-        <details className="project-gis-provenance"><summary>Layer sources and limits</summary>
-          <p><strong>Boundary:</strong> <a href={String(layers.boundary.metadata?.source_url || 'https://www.geoboundaries.org/')} target="_blank" rel="noreferrer">{String(layers.boundary.metadata?.source || 'geoBoundaries India')}</a>, {String(layers.boundary.metadata?.source_version || 'version unavailable')}, shape {String(layers.boundary.metadata?.shape_id || 'unavailable')}. Source name {String(layers.boundary.metadata?.source_boundary_name || 'unavailable')}; source year {String(layers.boundary.metadata?.boundary_year || 'unavailable')}; {String(layers.boundary.metadata?.license || 'license unavailable')}.</p>
-          <p><strong>Roads and POIs:</strong> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors (ODbL)</a> via Overpass, retrieved {layers.osm_metadata?.retrieved_at ? new Date(String(layers.osm_metadata.retrieved_at)).toLocaleString('en-IN') : 'unavailable'}. {String(layers.osm_metadata?.road_coverage || 'No cached road layer.')} Way coordinates may be Overpass bounding-box centers and require site verification.</p>
-          <p><strong>Known chargers:</strong> BEE-attributed repository directory snapshot dated {analysis?.charger_snapshot_date || '26 Oct 2025'}. Nearby records are included up to {layers.border_context_km} km beyond the project boundary; straight-line distances are used in new analysis versions. Presence in this directory does not confirm current operation.</p>
-          <p><strong>VAHAN context:</strong> {analysis?.source_metadata.vahan.dataset_id || 'Unavailable'} · {analysis?.source_metadata.vahan.source_type || 'unavailable'}. Historical registrations are regional context only; active stock and exact local demand are unavailable.</p>
-          <p><strong>Electrical feasibility:</strong> Requires DISCOM and field verification.</p>
-        </details>
       </>}
     </section>}
 

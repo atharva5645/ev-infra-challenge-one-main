@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Circle, MapContainer, Marker, Polygon, Popup, useMap, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
-import { ChevronLeft, ChevronRight, Crosshair, Database, Globe, LocateFixed, Navigation, RotateCcw, Search, SlidersHorizontal, Wifi, WifiOff, X } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Database, Globe, LocateFixed, Navigation, RotateCcw, Search, SlidersHorizontal, Wifi, X } from 'lucide-react'
 import { demoStations } from '../data/demoStations'
 import { loadChargers, loadDistricts, loadGapZones, loadHexMetrics, loadNearbyChargers, loadStates, loadSystemStatus } from '../services/chargerApi'
 import ResilientTileLayer from './ResilientTileLayer'
+import AdaptiveSatelliteLayer from './AdaptiveSatelliteLayer'
 import { useNavigate } from 'react-router-dom'
 import type { ChargerPageMeta, ComputedGapZone, DistrictOption, HexCell, MapStation, NearbyChargerStation, StateOption, SystemStatus, VehicleClass } from '../types/station'
 
@@ -183,6 +184,7 @@ export default function NationalMap() {
   const [gapZones, setGapZones] = useState<ComputedGapZone[]>([])
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null)
   const [sourceMode, setSourceMode] = useState<'auto' | 'live' | 'offline'>('auto')
+  const [basemap, setBasemap] = useState<'satellite' | 'street'>('satellite')
   const [tilesUnavailable, setTilesUnavailable] = useState(false)
   const [records, setRecords] = useState<MapStation[]>([])
   const [meta, setMeta] = useState<ChargerPageMeta | null>(null)
@@ -327,7 +329,6 @@ export default function NationalMap() {
     return matchesState && matchesClass && matchesSearch
   }), [activeStations, state, vehicleClass, query, nearbyActive])
 
-  const loadedCount = nearbyActive ? nearbyStations.length : (mode === 'api' ? records.length : activeStations.length)
   const knownConfidence = filteredStations.filter((station) => station.confidence !== undefined).length
   const hasHighConfidence = filteredStations.some((station) => station.confidence !== undefined && station.confidence >= 0.8)
   const hasMediumConfidence = filteredStations.some((station) => station.confidence !== undefined && station.confidence >= 0.65 && station.confidence < 0.8)
@@ -413,73 +414,41 @@ export default function NationalMap() {
   const pageCount = mode === 'api' ? (meta?.totalPages ?? 0) : 1
   const pageLoadingLabel = mode === 'loading' ? 'Loading the BEE station directory...' : ''
   const showEmpty = !loading && filteredStations.length === 0
+  const selectedSource = sourceMode === 'auto' ? (meta?.served_from === 'local_snapshot' ? 'offline' : 'live') : sourceMode
 
   return <div className="map-dashboard">
-    <div className="map-stats">
-      <div className="map-stat"><span>Visible on this page</span><strong>{filteredStations.length}</strong></div>
-      <div className="map-stat"><span>Records loaded</span><strong>{loadedCount}</strong></div>
-      <div className="map-stat"><span>{mode === 'api' ? (meta?.served_from === 'live_upstream' ? 'Live upstream API count' : 'Snapshot query total') : 'Fallback demo records'}</span><strong>{mode === 'api' ? meta?.totalAvailable.toLocaleString('en-IN') ?? 'N/A' : demoStations.length}</strong></div>
-      <span className={`data-notice ${mode === 'fallback' ? 'fallback-notice' : ''}`}>
-        {mode === 'api' ? (meta?.served_from === 'live_upstream' ? '● Live API (29,184)' : '● Offline PostGIS (6,080)') : mode === 'loading' ? 'Connecting to API' : 'Illustrative fallback'}
-      </span>
-      <div className="source-toggle-group" style={{ display: 'flex', gap: 6, marginLeft: 'auto', alignItems: 'center' }}>
-        <button
-          type="button"
-          onClick={() => { setSourceMode('live'); setPage(1) }}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '4px 10px',
-            fontSize: '0.75rem',
-            fontWeight: 600,
-            borderRadius: 6,
-            border: sourceMode === 'live' ? '2px solid #059669' : '1px solid #cbd5e1',
-            background: sourceMode === 'live' ? '#ecfdf5' : '#ffffff',
-            color: sourceMode === 'live' ? '#065f46' : '#64748b',
-            cursor: 'pointer'
-          }}
-          title="Query full ~29,000 station dataset live from upstream API"
-        >
-          <Wifi size={13} color={sourceMode === 'live' ? '#059669' : '#64748b'} />
-          Live Online {systemStatus?.live_dataset_total ? `(${systemStatus.live_dataset_total.toLocaleString('en-IN')})` : '(29k)'}
-        </button>
-        <button
-          type="button"
-          onClick={() => { setSourceMode('offline'); setPage(1) }}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '4px 10px',
-            fontSize: '0.75rem',
-            fontWeight: 600,
-            borderRadius: 6,
-            border: sourceMode === 'offline' ? '2px solid #2563eb' : '1px solid #cbd5e1',
-            background: sourceMode === 'offline' ? '#eff6ff' : '#ffffff',
-            color: sourceMode === 'offline' ? '#1e40af' : '#64748b',
-            cursor: 'pointer'
-          }}
-          title="Serve from local offline database (instant & works with zero internet)"
-        >
-          <Database size={13} color={sourceMode === 'offline' ? '#2563eb' : '#64748b'} />
-          Offline Snapshot {systemStatus?.offline_snapshot_total ? `(${systemStatus.offline_snapshot_total.toLocaleString('en-IN')})` : '(6.1k)'}
-        </button>
+    <div className="national-map-heading">
+      <div><span className="national-map-kicker">PUBLIC STATION DIRECTORY</span><h2>Charging infrastructure across India</h2><p>Explore mapped station records and coverage indicators by state or district.</p></div>
+      <div className="source-toggle-group" role="group" aria-label="Directory source">
+        <span className="source-toggle-label">Data source</span>
+        <div className="source-toggle-options">
+          <button type="button" className={selectedSource === 'live' ? 'active' : ''} aria-pressed={selectedSource === 'live'} onClick={() => { setSourceMode('live'); setPage(1) }} title="Query the live directory API">
+            <Wifi size={16} aria-hidden="true" /><span><strong>Online directory</strong><small>{systemStatus?.live_dataset_total ? `${systemStatus.live_dataset_total.toLocaleString('en-IN')} records` : 'Current source'}</small></span>
+          </button>
+          <button type="button" className={selectedSource === 'offline' ? 'active' : ''} aria-pressed={selectedSource === 'offline'} onClick={() => { setSourceMode('offline'); setPage(1) }} title="Use the locally stored directory snapshot">
+            <Database size={16} aria-hidden="true" /><span><strong>Local snapshot</strong><small>{systemStatus?.offline_snapshot_total ? `${systemStatus.offline_snapshot_total.toLocaleString('en-IN')} records` : 'Stored source'}</small></span>
+          </button>
+        </div>
       </div>
+    </div>
+    <div className="map-stats" aria-label="Directory summary">
+      <div className="map-stat"><Globe size={19} aria-hidden="true" /><div><span>Stations shown</span><strong>{filteredStations.length.toLocaleString('en-IN')}</strong></div></div>
+      <div className="map-stat"><Database size={19} aria-hidden="true" /><div><span>{mode === 'fallback' ? 'Illustrative examples' : 'Matching directory records'}</span><strong>{mode === 'api' ? meta?.totalAvailable.toLocaleString('en-IN') ?? '—' : mode === 'fallback' ? demoStations.length.toLocaleString('en-IN') : '—'}</strong></div></div>
+      <div className="map-stat"><CalendarDays size={19} aria-hidden="true" /><div><span>Directory snapshot</span><strong>{mode === 'api' ? meta?.snapshotLabel ?? '—' : mode === 'fallback' ? 'Demo data' : 'Loading'}</strong></div></div>
     </div>
 
     <div className="map-toolbar">
-      <label className="map-search"><Search size={15} /><input aria-label="Search loaded stations" placeholder="Search loaded page" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+      <label className="map-search"><span>Search this page</span><div><Search size={16} aria-hidden="true" /><input aria-label="Search loaded stations" placeholder="Station, operator or place" value={query} onChange={(event) => setQuery(event.target.value)} /></div></label>
       <label className="map-select"><span>State</span><select value={state} onChange={(event) => chooseState(event.target.value)}><option value="">All India</option>{states.map((item) => <option value={item.name} key={item.code}>{item.name}</option>)}</select></label>
       <label className="map-select"><span>District</span><select value={district} disabled={!state} onChange={(event) => { setDistrict(event.target.value); setPage(1) }}><option value="">All districts</option>{districtOptions.map((item) => <option value={item.name} key={item.name}>{item.name} ({item.station_count.toLocaleString('en-IN')})</option>)}</select></label>
-      {state && <button type="button" className="reset-map-filters" onClick={() => navigate(`/workspace?new=1&state=${encodeURIComponent(state)}&district=${encodeURIComponent(district)}`)}>Save as Planning Project</button>}
       <label className="map-select"><span>Vehicle</span><select value={vehicleClass} onChange={(event) => setVehicleClass(event.target.value as VehicleClass | '')}><option value="">All classes</option><option value="2W">2W</option><option value="3W">3W</option><option value="4W">4W</option></select></label>
-      <button className="reset-map-filters" onClick={resetFilters} title="Reset search and filters"><RotateCcw size={14} /><span>Reset</span></button>
+      <div className="map-toolbar-actions">{state && <button type="button" className="reset-map-filters map-create-project" onClick={() => navigate(`/workspace?new=1&state=${encodeURIComponent(state)}&district=${encodeURIComponent(district)}`)}>Create planning project</button>}
+      <button type="button" className="reset-map-filters" onClick={resetFilters} title="Reset search and filters"><RotateCcw size={14} /><span>Clear</span></button>
       {mode === 'api' && pageCount > 1 && <div className="map-pagination" aria-label="Station directory pages">
         <button disabled={loading || page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} aria-label="Previous page"><ChevronLeft size={14} /></button>
-        <span>{meta?.page ?? page}/{pageCount}</span>
+        <span>Page {meta?.page ?? page} of {pageCount}</span>
         <button disabled={loading || page >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))} aria-label="Next page"><ChevronRight size={14} /></button>
-      </div>}
+      </div>}</div>
     </div>
 
     {mode === 'fallback' && <div className="api-fallback-banner" role="status"><span><strong>API unavailable.</strong> Showing {demoStations.length} illustrative demo stations instead of official directory records. {error}</span><button onClick={retryApi}>Retry API</button></div>}
@@ -494,7 +463,8 @@ export default function NationalMap() {
           nearbyActive={nearbyActive}
           onMapReady={setMapInstance}
         />
-        <ResilientTileLayer onTilesStatusChange={setTilesUnavailable} />
+        <ResilientTileLayer onTilesStatusChange={basemap === 'street' ? setTilesUnavailable : undefined} />
+        {basemap === 'satellite' && <AdaptiveSatelliteLayer onTilesStatusChange={setTilesUnavailable} />}
         {nearbyActive && userLocation && (
           <>
             <Marker position={userLocation} icon={userLocationIcon} zIndexOffset={1000}>
@@ -598,8 +568,13 @@ export default function NationalMap() {
         {stationsOn && <ClusteredStationMarkers stations={filteredStations} confidenceLayer={confidenceOn} />}
       </MapContainer>
 
-      <div className="map-layer-card">
-        <div className="layer-heading"><SlidersHorizontal size={14} /><strong>Map layers</strong></div>
+      <div className="map-basemap-switch" role="group" aria-label="Map background">
+        <button type="button" className={basemap === 'satellite' ? 'active' : ''} aria-pressed={basemap === 'satellite'} onClick={() => { setBasemap('satellite'); setTilesUnavailable(false) }}>Satellite</button>
+        <button type="button" className={basemap === 'street' ? 'active' : ''} aria-pressed={basemap === 'street'} onClick={() => { setBasemap('street'); setTilesUnavailable(false) }}>Street</button>
+      </div>
+
+      <details className="map-layer-card">
+        <summary className="layer-heading"><SlidersHorizontal size={16} /><strong>Map layers</strong><ChevronDown size={15} aria-hidden="true" /></summary>
         <label><input type="checkbox" checked={stationsOn} onChange={(event) => setStationsOn(event.target.checked)} /><span className="layer-dot station-dot" />Charging stations ({filteredStations.length})</label>
         <label><input type="checkbox" checked={gapsOn} onChange={(event) => setGapsOn(event.target.checked)} /><span className="layer-dot gap-dot" />Computed Gap Zones ({gapZones.length})</label>
         <label><input type="checkbox" checked={hexOn} onChange={(event) => setHexOn(event.target.checked)} /><span className="layer-dot" style={{ background: '#8b5cf6' }} />H3 Hex Spatial Layer (Res {hexResolution})</label>
@@ -656,7 +631,7 @@ export default function NationalMap() {
           {hasMissingConfidence && <span><i className="unknown" />No data</span>}
           <small>Illustrative demo scores only</small>
         </div> : <div className="confidence-unavailable">No confidence scores are provided in the BEE snapshot.</div>)}
-      </div>
+      </details>
 
       <button
         type="button"
@@ -776,22 +751,17 @@ export default function NationalMap() {
         {stationsOn && <span><i className={`legend-station ${mode === 'fallback' ? 'legend-demo' : ''}`} />{mode === 'fallback' ? 'Demo station' : 'BEE station'}</span>}
         {gapsOn && <span><i className="legend-gap" />Computed deficit zone</span>}
       </div>}
-      <div className="map-results">{filteredStations.length} visible on this page</div>
-      {tilesUnavailable && <div className="tile-warning" role="status">Map tiles are unreachable. Station markers and overlays remain available.</div>}
+      {tilesUnavailable && <div className="tile-warning" role="status">{basemap === 'satellite' ? 'Satellite imagery is unavailable for some tiles. Street detail is shown underneath.' : 'Map tiles are unreachable. Station markers and overlays remain available.'}</div>}
       {(loading || pageLoadingLabel) && <div className="map-loading" role="status">{pageLoadingLabel}</div>}
       {showEmpty && <div className="map-empty" role="status">No stations match these filters on the loaded page.</div>}
     </div>
 
     <div className="map-data-footer">
-      <div className="map-attribution">{mode === 'api' && meta
-        ? <><strong>{meta.source}</strong> - {meta.publisher} - Snapshot {meta.snapshotLabel}. {meta.attribution}
-          <span>
-            {meta.served_from === 'live_upstream'
-              ? ' [LIVE UPSTREAM MODE] Querying full ~29,000 station directory directly from upstream API.'
-              : ' [OFFLINE DATABASE MODE] Serving from local snapshot (6,080 stations across Karnataka & metro regions). Works 100% offline.'}
-            {' '}Loaded {meta.loaded} records on page {meta.page} of {meta.totalPages}; the query total is {meta.totalAvailable.toLocaleString('en-IN')} records. Local search and vehicle filters apply to this loaded page.
-          </span></>
-        : <><strong>Illustrative fallback dataset</strong> - {demoStations.length} synthetic station examples; not verified listings and not official statistics. {mode === 'fallback' ? 'Live API connection is unavailable.' : 'Connecting to backend...'}</>}
+      <div className="map-source-summary">
+        <div><strong>{mode === 'api' && meta ? meta.source : mode === 'fallback' ? 'Illustrative demonstration data' : 'Connecting to directory'}</strong><span>{mode === 'api' && meta ? `Snapshot ${meta.snapshotLabel} · ${meta.loaded} records loaded on page ${meta.page} of ${meta.totalPages}` : mode === 'fallback' ? `${demoStations.length} synthetic examples; not verified station listings` : 'Loading source information'}</span></div>
+        <details className="map-source-details"><summary>Source and limitations <ChevronDown size={15} aria-hidden="true" /></summary>
+          {mode === 'api' && meta ? <><p>{meta.publisher}. {meta.attribution}</p><p>{meta.served_from === 'live_upstream' ? 'The online directory is queried through an upstream API.' : 'The local snapshot is served from the application database.'} The query contains {meta.totalAvailable.toLocaleString('en-IN')} records. Search and vehicle filters apply to the currently loaded page. This directory does not verify live charger availability.</p></> : <p>{mode === 'fallback' ? 'The live directory is unavailable. Displayed examples are synthetic and must not be used as official station records.' : 'Source information will appear after the directory responds.'}</p>}
+        </details>
       </div>
       {mode === 'fallback' && <span className="fallback-tag">DEMO FALLBACK</span>}
       {nearbyActive && userLocation && <span className="fallback-tag" style={{ background: '#1a73e8', color: '#fff' }}>GPS NEARBY ({nearbyRadius} KM)</span>}

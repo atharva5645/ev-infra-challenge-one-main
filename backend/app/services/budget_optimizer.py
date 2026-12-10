@@ -4,6 +4,8 @@ import math
 from typing import Any
 
 from app.models.planning import BudgetWeights, OptimizeRequest
+from app.services.gis_scoring import haversine_km
+from app.services.project_budget import benefit
 
 
 OBJECTIVE_WEIGHTS: dict[str, dict[str, float]] = {
@@ -150,3 +152,49 @@ def optimize_budget(request: OptimizeRequest, districts: list[dict[str, Any]]) -
             if not ranked else "No candidate package fits the available budget." if not affordable else None
         ),
     }
+
+def optimize_portfolio(sites: list[dict], budget_paise: int, weights: dict[str, float]) -> dict:
+    """0/1 portfolio search with a proximity proxy for duplicated coverage.
+
+    Search is exhaustive for <=16 sites. Larger pools keep the best 4,000
+    partial portfolios by benefit; they remain deterministic and feasible.
+    """
+    ordered = sorted(sites, key=lambda site: site["candidate_id"])
+    scores = [benefit(site, weights) for site in ordered]
+    overlaps = [[i != j and haversine_km((a["latitude"], a["longitude"]),
+                 (b["latitude"], b["longitude"])) < 2 for j, b in enumerate(ordered)]
+                for i, a in enumerate(ordered)]
+    # (cost, benefit, selected indexes); each site is either chosen or absent.
+    states = [(0, 0.0, ())]
+    exact = len(ordered) <= 16
+    for i, site in enumerate(ordered):
+        cost = site["estimate"]["total_capex_paise"]
+        additions = []
+        for used, score, indices in states:
+            if used + cost <= budget_paise:
+                duplicate = any(overlaps[i][prior] for prior in indices)
+                additions.append((used + cost, score + scores[i] * (.75 if duplicate else 1), indices + (i,)))
+        states.extend(additions)
+        if not exact and len(states) > 4000:
+            # Retain promising states across budget levels so cheap portfolios survive.
+            ranked = sorted(states, key=lambda state: (-state[1], state[0], state[2]))[:3000]
+            cheap = sorted(states, key=lambda state: (state[0], -state[1], state[2]))[:1000]
+            states = list({state[2]: state for state in ranked + cheap}.values())
+    used, total_benefit, chosen_indices = sorted(states, key=lambda state: (-state[1], state[0], state[2]))[0]
+    selected = []
+    for i in chosen_indices:
+        site = ordered[i]
+        overlap = any(overlaps[i][prior] for prior in chosen_indices if prior < i)
+        selected.append({**site, "portfolio_benefit": round(scores[i] * (.75 if overlap else 1), 4),
+                         "reason": "Strong planning benefit within the scenario budget" +
+                                   ("; nearby funded site reduces marginal benefit" if overlap else "")})
+    ids = {site["candidate_id"] for site in selected}
+    remaining = budget_paise - used
+    return {"budget_paise": budget_paise, "selected_sites": selected,
+            "excluded_sites": [{"candidate_id": site["candidate_id"], "reason": "Lower marginal benefit per rupee or outside remaining budget"} for site in sites if site["candidate_id"] not in ids],
+            "funded_site_count": len(selected), "total_capex_paise": budget_paise - remaining,
+            "annual_opex_paise": sum(site["estimate"]["annual_opex_paise"] for site in selected),
+            "budget_remaining_paise": remaining,
+            "portfolio_benefit": round(total_benefit, 4),
+            "method": ("Exact 0/1 search" if exact else "Bounded 0/1 search") +
+                      "; 25% marginal benefit penalty for sites within 2 km. Distance is a proxy for overlap, not measured service-area coverage."}

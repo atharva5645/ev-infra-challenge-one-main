@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TileLayer } from 'react-leaflet'
 
 type TileProvider = {
@@ -10,6 +10,17 @@ type TileProvider = {
 
 const TILE_PROVIDERS: TileProvider[] = [
   {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxNativeZoom: 19,
+  },
+  {
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; CARTO',
+    subdomains: 'abcd',
+    maxNativeZoom: 20,
+  },
+  {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles &copy; Esri',
     maxNativeZoom: 13,
@@ -18,11 +29,6 @@ const TILE_PROVIDERS: TileProvider[] = [
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles &copy; Esri',
     maxNativeZoom: 13,
-  },
-  {
-    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    maxNativeZoom: 19,
   },
 ]
 
@@ -41,10 +47,14 @@ export default function ResilientTileLayer({
 }) {
   const [providerIndex, setProviderIndex] = useState(0)
   const errorCountRef = useRef(0)
-  const providers = preferOpenStreetMap
-    ? [TILE_PROVIDERS[2], TILE_PROVIDERS[0], TILE_PROVIDERS[1]]
-    : TILE_PROVIDERS
-  const provider = providers[providerIndex]
+  const providers = preferOpenStreetMap ? TILE_PROVIDERS.slice(0, 2) : TILE_PROVIDERS
+  const activeIndex = Math.min(providerIndex, providers.length - 1)
+  const provider = providers[activeIndex]
+
+  useEffect(() => {
+    errorCountRef.current = 0
+    setProviderIndex(0)
+  }, [preferOpenStreetMap])
 
   return (
     <TileLayer
@@ -63,9 +73,9 @@ export default function ResilientTileLayer({
           errorCountRef.current += 1
           if (errorCountRef.current < ERRORS_BEFORE_FALLBACK) return
 
-          if (providerIndex < providers.length - 1) {
+          if (activeIndex < providers.length - 1) {
             errorCountRef.current = 0
-            setProviderIndex((idx) => idx + 1)
+            setProviderIndex((idx) => Math.min(idx + 1, providers.length - 1))
           } else {
             onTilesStatusChange?.(true)
           }

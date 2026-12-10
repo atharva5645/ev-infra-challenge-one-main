@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, BatteryCharging, MapPin, RefreshCw, RadioTower } from 'lucide-react'
+import { Activity, ChevronDown, Database, RefreshCw, RadioTower } from 'lucide-react'
 import { loadAnalyticsSummary } from '../services/chargerApi'
 import type { AnalyticsDatum, AnalyticsSummary, VehicleClass } from '../types/station'
 
@@ -91,13 +91,10 @@ export default function DecisionDashboard() {
   const activeFiltersMatch = (filters?.state ?? '') === state
     && (filters?.district ?? '') === district
     && (filters?.vehicle_class ?? '') === vehicleClass
+  const hasFilters = Boolean(state || district || vehicleClass)
+  const showDistrictChart = Boolean(activeFiltersMatch && state && data?.district_distribution.length)
 
   return <div className="analytics-page">
-    <div className="analytics-topline">
-      <div><strong>Directory snapshot</strong><span>{meta ? `${meta.source} · ${meta.snapshot_label}` : 'Loading source details...'}</span></div>
-      <span className="analytics-status">BEE SNAPSHOT</span>
-    </div>
-    <div className="analytics-source-note">Source: BEE public charging-station dataset dated 26 October 2025, republished through a third-party API. This is a dated directory snapshot, not a live charger-availability feed.</div>
     {error && <div className={`analytics-alert ${stale ? 'analytics-alert-stale' : ''}`} role="alert">
       <span><strong>{stale ? 'Showing last successfully loaded data.' : 'Analytics API unavailable.'}</strong> {error}</span>
       <button onClick={() => setReloadKey((value) => value + 1)}>Retry</button>
@@ -106,37 +103,34 @@ export default function DecisionDashboard() {
       <label><span>State / UT</span><select value={state} onChange={(event) => { setState(event.target.value); setDistrict('') }}><option value="">All India</option>{(data?.states ?? []).map((item) => <option key={item.code} value={item.name}>{item.name}</option>)}</select></label>
       <label><span>District</span><select value={district} disabled={!state} onChange={(event) => setDistrict(event.target.value)}><option value="">All districts</option>{districtOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select></label>
       <label><span>Vehicle</span><select value={vehicleClass} onChange={(event) => setVehicleClass(event.target.value as VehicleClass | '')}><option value="">All classes</option><option value="2W">2W</option><option value="3W">3W</option><option value="4W">4W</option></select></label>
-      <button className="analytics-reset" disabled={loading} onClick={() => { refreshPending.current = true; setReloadKey((value) => value + 1) }}><RefreshCw size={12} className={loading ? 'spin' : ''} /> Refresh data</button>
-      <button className="analytics-reset" onClick={() => { setState(''); setDistrict(''); setVehicleClass('') }}>Reset filters</button>
+      <button className="analytics-reset" disabled={loading} onClick={() => { refreshPending.current = true; setReloadKey((value) => value + 1) }}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button>
+      {hasFilters && <button className="analytics-reset" onClick={() => { setState(''); setDistrict(''); setVehicleClass('') }}>Clear filters</button>}
       {loading && <span className="analytics-loading"><RefreshCw size={13} className="spin" /> Updating records</span>}
     </div>
 
     {!data && !loading && <div className="analytics-empty">No analytics data is available. Retry when the API is reachable.</div>}
     {data && meta && <>
       <div className="decision-kpis">
-        <article><div className="decision-kpi-icon"><RadioTower size={17} /></div><span>Stations in source snapshot</span><strong>{number(data.metrics.total_dataset_stations)}</strong><small>Full dataset count · /v1/meta</small></article>
-        <article><div className="decision-kpi-icon"><Activity size={17} /></div><span>Matching directory records</span><strong>{number(meta.total_matching_stations)}</strong><small>Upstream query total for active filters</small></article>
-        <article><div className="decision-kpi-icon"><MapPin size={17} /></div><span>Records loaded</span><strong>{number(meta.records_loaded)}</strong><small>Page {meta.page} of {number(meta.total_pages)} · max {meta.limit}</small></article>
-        <article><div className="decision-kpi-icon"><BatteryCharging size={17} /></div><span>Rows with power data</span><strong>{number(data.metrics.stations_with_power)}</strong><small>Of {number(meta.records_loaded)} loaded rows</small></article>
+        <article><div className="decision-kpi-icon"><Activity size={17} /></div><span>Matching directory records</span><strong>{number(meta.total_matching_stations)}</strong><small>{hasFilters ? 'Current selection' : 'All India'}</small></article>
+        <article><div className="decision-kpi-icon"><RadioTower size={17} /></div><span>Stations in source snapshot</span><strong>{number(data.metrics.total_dataset_stations)}</strong><small>National source total</small></article>
       </div>
 
-      <div className="analytics-scope">The page contains <b>{number(meta.records_loaded)}</b> rows of <b>{number(meta.total_matching_stations)}</b> matching directory records. The snapshot metadata reports <b>{number(data.metrics.total_dataset_stations)}</b> stations across all records. Filtered station charts use only this page; national summary charts remain nationwide. {vehicleClass && (vehicleClass === '4W' ? 'Vehicle filter: 4W (upstream car class).' : `Vehicle filter: ${vehicleClass}; upstream combines 2W and 3W records.`)}</div>
+      <section className="dashboard-chart-card dashboard-primary-chart"><header><div><h2>{showDistrictChart ? `Stations by district in ${state}` : 'Stations by state / UT'}</h2><p>Full directory summary</p></div></header><BarChart data={showDistrictChart ? data.district_distribution : data.state_distribution} /></section>
 
-      <div className="dashboard-chart-grid">
-        <section className="dashboard-chart-card state-chart-card"><header><div><h2>State / UT distribution</h2><p>Full upstream state directory; nationwide and unfiltered</p></div><span className="chart-scope-tag">NATIONAL DIRECTORY</span></header><BarChart data={data.state_distribution} /></section>
-        <section className="dashboard-chart-card"><header><div><h2>Connector types</h2><p>Station counts by connector type; nationwide</p></div><span className="chart-scope-tag">NATIONAL DIRECTORY</span></header><BarChart data={data.connector_distribution} /></section>
-        <section className="dashboard-chart-card"><header><div><h2>Operators</h2><p>Station counts by operator; nationwide</p></div><span className="chart-scope-tag">NATIONAL DIRECTORY</span></header><BarChart data={data.operator_distribution} /></section>
-        <section className="dashboard-chart-card"><header><div><h2>Charger types</h2><p>Current loaded valid-coordinate station page</p></div><span className="chart-scope-tag">{number(meta.records_loaded)} ROWS</span></header><BarChart data={data.charger_type_distribution} /></section>
-        {state && <section className="dashboard-chart-card"><header><div><h2>District directory: {state}</h2><p>Counts aggregated from the full upstream city directory</p></div><span className="chart-scope-tag">STATE DIRECTORY</span></header><BarChart data={data.district_distribution} /></section>}
-        <section className="dashboard-chart-card geo-chart-card"><header><div><h2>Geographic distribution</h2><p>Station coordinates in the current loaded page</p></div><span className="chart-scope-tag">PAGE SAMPLE</span></header><GeographicPlot summary={summary} /><div className="geo-footnote">Each dot is one retrieved station record. This page is not a complete national spatial sample.</div></section>
-        <section className="dashboard-chart-card"><header><div><h2>Power distribution</h2><p>Maximum single-gun power per loaded station where supplied</p></div><span className="chart-scope-tag">PAGE SAMPLE</span></header><BarChart data={data.power_distribution} emptyLabel="Power values are unavailable for these records." /></section>
-      </div>
+      <details className="dashboard-more-details"><summary>More breakdowns <ChevronDown size={16} aria-hidden="true" /></summary><div className="dashboard-chart-grid">
+        <section className="dashboard-chart-card"><header><div><h2>Connector types</h2><p>Full directory · nationwide</p></div></header><BarChart data={data.connector_distribution} /></section>
+        <section className="dashboard-chart-card"><header><div><h2>Operators</h2><p>Full directory · nationwide</p></div></header><BarChart data={data.operator_distribution} /></section>
+        <section className="dashboard-chart-card"><header><div><h2>Charger types</h2><p>Current loaded page · {number(meta.records_loaded)} records</p></div></header><BarChart data={data.charger_type_distribution} /></section>
+        <section className="dashboard-chart-card geo-chart-card"><header><div><h2>Geographic distribution</h2><p>Coordinates in the current loaded page</p></div></header><GeographicPlot summary={summary} /><div className="geo-footnote">Each dot is one retrieved station record. This page is not a complete national spatial sample.</div></section>
+        <section className="dashboard-chart-card"><header><div><h2>Power distribution</h2><p>Single-gun power in the current loaded page</p></div></header><BarChart data={data.power_distribution} emptyLabel="Power values are unavailable for these records." /></section>
+      </div></details>
 
-      <div className="dashboard-limitations">
-        <strong>Coverage and gap analysis are not available as verified national results.</strong>
-        <span>No EV registrations, population, road-access, utilization, uptime or travel-demand datasets are integrated. A charger directory alone cannot validate infrastructure coverage or need. {meta.limitations.join(' ')}</span>
-        <small>Source: {meta.publisher}. Snapshot {meta.snapshot_label}. Summary generated {formatDateTime(meta.generated_at)}; oldest included upstream response refreshed {formatDateTime(meta.upstream_refreshed_at)}. {meta.attribution}</small>
-      </div>
+      <details className="dashboard-data-details"><summary><Database size={16} aria-hidden="true" /> About this data <ChevronDown size={16} aria-hidden="true" /></summary><div>
+        <p><strong>Scope.</strong> This page loads {number(meta.records_loaded)} of {number(meta.total_matching_stations)} matching records; {number(data.metrics.stations_with_power)} loaded rows include power data. National charts use the full directory summary; charts labeled for this page use loaded records only. {vehicleClass && (vehicleClass === '4W' ? 'The 4W filter uses the upstream car class.' : `The ${vehicleClass} filter uses the upstream combined 2W/3W class.`)}</p>
+        <p><strong>Source.</strong> BEE public charging-station data dated 26 October 2025, republished through a third-party API. It is a dated directory, not a live availability feed. {meta.publisher}. {meta.attribution}</p>
+        <p><strong>Limits.</strong> A directory alone cannot verify infrastructure coverage or need. EV registrations, population, road access, utilization, uptime and travel demand are not integrated into these national charts. {meta.limitations.join(' ')}</p>
+        <small>Summary generated {formatDateTime(meta.generated_at)}; oldest included upstream response refreshed {formatDateTime(meta.upstream_refreshed_at)}.</small>
+      </div></details>
       {!activeFiltersMatch && <div className="analytics-scope">The visible response belongs to the previous filter selection while updated data loads or after a request error.</div>}
       {stale && <div className="analytics-scope">Displayed values are retained from the last successful request and may not match the active filters.</div>}
     </>}

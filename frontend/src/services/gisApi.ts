@@ -31,7 +31,9 @@ export type GisCandidate = {
   pending_verification: string[]; analysis_id: number
 }
 export type GisLayers = {
-  boundary: GeoJSON.FeatureCollection & { metadata?: Record<string, string> }; chargers: { id: string; name: string; latitude: number; longitude: number; source: string; state?: string | null; district?: string | null; address?: string | null }[]
+  boundary: GeoJSON.FeatureCollection & { metadata?: Record<string, string> }
+  district_boundaries: GeoJSON.FeatureCollection
+  chargers: { id: string; name: string; latitude: number; longitude: number; source: string; state?: string | null; district?: string | null; address?: string | null }[]
   nearby_chargers: { id: string; name: string; latitude: number; longitude: number; source: string; state?: string | null; district?: string | null; address?: string | null; distance_to_boundary_km: number }[]
   border_context_km: number
   roads: { osm_id: string; highway: string; name: string | null; ref: string | null; geometry: GeoJSON.Geometry }[]

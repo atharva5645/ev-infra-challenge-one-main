@@ -3,7 +3,7 @@ import asyncio
 from unittest.mock import patch
 
 import pytest
-from shapely.geometry import box, shape
+from shapely.geometry import LineString, box, shape
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -17,6 +17,16 @@ from app.services.project_gis import nearest_charger_km, split_charger_context
 from migrations import phase3_gis_analysis
 from migrations.phase1_private_workspace import version_table
 from test_auth_projects import client, headers, project_input
+
+
+def test_narrow_highway_corridor_gets_cells_along_its_length():
+    corridor = LineString([(72.5714, 23.0225), (72.7850, 22.6916),
+                           (72.9289, 22.5645), (73.1812, 22.3072)]).buffer(.008)
+    cells = clipped_h3_cells(corridor, 6)
+    assert len(cells) > 5
+    assert min(lat for _, lat, _, _ in cells) < 22.4
+    assert max(lat for _, lat, _, _ in cells) > 22.9
+    assert all(shape(geometry).difference(corridor).area < 1e-12 for _, _, _, geometry in cells)
 
 
 def test_chargers_across_border_are_separate_but_available_for_proximity():
@@ -93,6 +103,70 @@ def test_state_and_other_district_api_gap_analysis_without_invented_pois(client)
         assert "nearby_chargers" in layers and layers["border_context_km"] == 25
         assert layers["boundary"]["metadata"]["geography_type"] == geography_type
         assert layers["boundary"]["metadata"]["source_boundary_name"] == ("Karnataka" if district is None else "Bangalore")
+        assert bool(layers["district_boundaries"]["features"]) == (geography_type == "state")
+        if geography_type == "state":
+            assert {item["properties"]["shapeName"] for item in layers["district_boundaries"]["features"]} == set(
+                next(item["districts"] for item in catalog.json()["data"] if item["name"] == "Karnataka"))
+
+
+@pytest.mark.parametrize("geography_type", ["city", "highway_corridor", "custom"])
+def test_officer_defined_area_runs_gis_and_updates_map(client, geography_type):
+    from types import SimpleNamespace
+
+    http, _ = client
+    project = {**project_input(), "geography_type": geography_type, "district": "Officer study area"}
+    project_id = http.post("/api/v1/projects", json=project, headers=headers("a")).json()["data"]["id"]
+    base = f"/api/v1/projects/{project_id}"
+    state = http.get(f"{base}/gis/state-boundary", headers=headers("a"))
+    assert state.status_code == 200
+    _, state_polygon = resolve_project_boundary(SimpleNamespace(geography_type="state", state="Karnataka"))
+    point = state_polygon.representative_point()
+
+    def geometry(offset=0):
+        lon, lat = point.x + offset, point.y
+        return {"type": "Polygon", "coordinates": [[[lon-.02, lat-.02], [lon+.02, lat-.02],
+                                                     [lon+.02, lat+.02], [lon-.02, lat+.02], [lon-.02, lat-.02]]]}
+
+    assert http.post(f"{base}/gis/analyze", json={}, headers=headers("a")).status_code == 422
+    assert http.put(f"{base}/gis/planning-boundary", json={"geometry": {"type": "Point", "coordinates": [point.x, point.y]}},
+                    headers=headers("a")).status_code == 422
+    lon, lat = point.x, point.y
+    crossed_four_corners = {"type": "Polygon", "coordinates": [[
+        [lon-.02, lat-.02], [lon+.02, lat+.02], [lon+.02, lat-.02],
+        [lon-.02, lat+.02], [lon-.02, lat-.02]]]}
+    corrected = http.put(f"{base}/gis/planning-boundary", json={"geometry": crossed_four_corners}, headers=headers("a"))
+    assert corrected.status_code == 200, corrected.text
+    assert shape(corrected.json()["data"]["planning_boundary_geojson"]).is_valid
+    saved = http.put(f"{base}/gis/planning-boundary", json={"geometry": geometry()}, headers=headers("a"))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["data"]["planning_boundary_geojson"]["type"] == "Polygon"
+    project_settings = saved.json()["data"]["settings"]
+    project_settings["analysis"]["gap_weights"] = {
+        "charger_scarcity": .5, "charger_distance": .2, "road_access": .2, "activity_demand": .1}
+    preferences = http.patch(f"{base}/settings", json={"revision": saved.json()["data"]["revision"],
+                                                       "settings": project_settings}, headers=headers("a"))
+    assert preferences.status_code == 200, preferences.text
+
+    async def unavailable(boundary_file, _boundary, **_kwargs):
+        return empty_snapshot(boundary_file), "osm_snapshot_unavailable"
+
+    with patch("app.services.project_gis.get_osm_snapshot", side_effect=unavailable):
+        analysis = http.post(f"{base}/gis/analyze", json={}, headers=headers("a"))
+    assert analysis.status_code == 201, analysis.text
+    assert analysis.json()["data"]["gap_weights"] == project_settings["analysis"]["gap_weights"]
+    layers = http.get(f"{base}/gis/layers", headers=headers("a")).json()["data"]
+    assert layers["boundary"]["metadata"]["geography_type"] == geography_type
+    assert layers["boundary"]["metadata"]["status"] == "officer_defined_not_field_surveyed"
+    assert layers["district_boundaries"]["features"] == []
+    first_shape = layers["boundary"]["metadata"]["shape_id"]
+    saved = http.put(f"{base}/gis/planning-boundary", json={"geometry": geometry(.08)}, headers=headers("a"))
+    assert saved.status_code == 200
+    layers = http.get(f"{base}/gis/layers", headers=headers("a")).json()["data"]
+    assert layers["analysis_geography_matches_project"] is False
+    assert layers["boundary"]["metadata"]["shape_id"] != first_shape
+    status = http.get(f"{base}/gis/source-status", headers=headers("a"))
+    assert status.status_code == 200
+    assert status.json()["data"]["boundary"]["status"] == "officer_defined_not_field_surveyed"
 
 
 def test_on_demand_osm_cache_keeps_only_real_objects_inside_boundary(tmp_path, monkeypatch):
@@ -106,11 +180,13 @@ def test_on_demand_osm_cache_keeps_only_real_objects_inside_boundary(tmp_path, m
         if "out geom" in query:
             return {"elements": [{"type": "way", "id": 22, "tags": {"highway": "primary"},
                                   "geometry": [{"lat": point.y, "lon": point.x - .001},
-                                               {"lat": point.y, "lon": point.x + .001}]}]}
+                                               {"lat": point.y, "lon": point.x + .001}]},
+                                {"type": "way", "id": 23, "geometry": [{"lat": point.y}, None]}]}
         return {"elements": [{"type": "node", "id": 11, "lat": point.y, "lon": point.x,
                               "tags": {"amenity": "fuel", "name": "Mapped station"}},
                              {"type": "node", "id": 12, "lat": 0, "lon": 0,
-                              "tags": {"amenity": "fuel"}}]}
+                              "tags": {"amenity": "fuel"}},
+                             {"type": "node", "id": 13, "center": "bad"}, None]}
 
     async def run():
         first = await gis_osm.get_osm_snapshot(boundary_file, polygon, fetch=True)

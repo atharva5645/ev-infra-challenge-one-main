@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import { createRoot, type Root } from 'react-dom/client'
 import maplibregl, { type Map as MapLibreMap, type Marker } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
+import { registerAdaptiveSatelliteProtocol } from '../components/adaptiveSatellite'
 import CandidateCostPopup from './CandidateCostPopup'
 import type { GisCandidate, GisCell, GisLayers } from '../services/gisApi'
 import type { GisVisibility } from './ProjectGisMap'
@@ -13,7 +14,7 @@ type Props = { layers: GisLayers; cells: GisCell[]; candidates: GisCandidate[]; 
   onSelect: (candidate: GisCandidate) => void; onRemove?: (candidate: GisCandidate) => void
   visibility: GisVisibility; onPick?: (point: Point) => void
   picked: Point | null; userLocation: Point | null; radiusKm: number; budgetInr: number
-  initialCamera: MapCamera | null; onCamera: (camera: MapCamera) => void; zoom: number
+  initialCamera: MapCamera | null; initialFocus: 'project' | 'sites'; onCamera: (camera: MapCamera) => void; zoom: number
   basemap: 'street' | 'satellite'; extrusion: boolean; terrain: boolean; onTerrainUnavailable: () => void
   buildings: boolean; onBuildingsUnavailable: () => void
   onZoom: (zoom: number) => void; onMapError: () => void }
@@ -58,13 +59,14 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const markerRef = useRef<Marker[]>([])
+  const poiMarkerRef = useRef<Marker[]>([])
   const popupRoots = useRef<Root[]>([])
   const latest = useRef(props)
   latest.current = props
   const [ready, setReady] = useState(false)
 
   useImperativeHandle(ref, () => ({
-    fitProject: () => { const map = mapRef.current; if (map) fit3DBounds(map, projectBounds(latest.current.layers), 550) },
+    fitProject: () => { const map = mapRef.current; if (map) fit3DBounds(map, projectBounds(latest.current.layers), 550, 13) },
     fitSites: (points) => { const map = mapRef.current; if (!map || !points.length) return
       if (points.length === 1) { map.flyTo({ center: [points[0].longitude, points[0].latitude], zoom: 12, duration: 550 }); return }
       const bounds = new maplibregl.LngLatBounds()
@@ -81,8 +83,9 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
 
   useEffect(() => {
     if (!containerRef.current) return
+    registerAdaptiveSatelliteProtocol(maplibregl)
     const satelliteStyle: maplibregl.StyleSpecification = { version: 8, sources: { base: { type: 'raster',
-      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+      tiles: ['ev-esri://{z}/{x}/{y}'],
       tileSize: 256, maxzoom: 19,
       attribution: 'Imagery © Esri, Vantor, Earthstar Geographics, and the GIS User Community' } },
     layers: [{ id: 'base', type: 'raster', source: 'base' }] }
@@ -103,7 +106,16 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
     })
     map.on('zoomend', () => { const center = map.getCenter(); latest.current.onCamera({ latitude: center.lat, longitude: center.lng, zoom: map.getZoom() }); latest.current.onZoom(map.getZoom()) })
     map.on('moveend', () => { const center = map.getCenter(); latest.current.onCamera({ latitude: center.lat, longitude: center.lng, zoom: map.getZoom() }) })
-    map.once('load', () => { if (!camera) fit3DBounds(map, projectBounds(layers), 0); setReady(true) })
+    map.once('load', () => {
+      if (!camera) {
+        const sites = latest.current.candidates.filter((item) => item.is_active !== false && item.recommendation_status !== 'rejected')
+        const bounds = latest.current.initialFocus === 'sites' && sites.length
+          ? new maplibregl.LngLatBounds() : projectBounds(layers)
+        if (latest.current.initialFocus === 'sites') sites.forEach((item) => bounds.extend([item.longitude, item.latitude]))
+        fit3DBounds(map, bounds, 0, 13)
+      }
+      setReady(true)
+    })
     return () => { setReady(false); mapRef.current = null; map.remove() }
   }, [])
 
@@ -120,6 +132,7 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
       else map.addSource(id, { type: 'geojson', data })
     }
     source('project-boundary', layers.boundary)
+    source('project-districts', layers.district_boundaries || { type: 'FeatureCollection', features: [] })
     source('project-gaps', gaps)
     source('project-roads', roads)
     source('search-radius', userLocation ? radiusGeometry(userLocation, radiusKm) : { type: 'FeatureCollection', features: [] })
@@ -133,11 +146,13 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
     add({ id: 'roads', type: 'line', source: 'project-roads', paint: { 'line-color': '#536bb5', 'line-width': [
       'match', ['get', 'highway'], ['motorway', 'trunk'], 3, ['primary', 'secondary'], 2, 1.2], 'line-opacity': .82 } })
     add({ id: 'boundary-fill', type: 'fill', source: 'project-boundary', paint: { 'fill-color': '#2a5671', 'fill-opacity': .035 } })
+    add({ id: 'district-lines', type: 'line', source: 'project-districts', paint: { 'line-color': '#3b6780', 'line-width': 1, 'line-opacity': .7 } })
     add({ id: 'boundary-line', type: 'line', source: 'project-boundary', paint: { 'line-color': '#254a68', 'line-width': 3 } })
     const show = (id: string, enabled: boolean) => map.setLayoutProperty(id, 'visibility', enabled ? 'visible' : 'none')
     show('gap-fill', visibility.gaps && !extrusion); show('gap-line', visibility.gaps && !extrusion)
     show('gap-extrusion', visibility.gaps && extrusion); show('roads', visibility.roads)
     show('boundary-fill', visibility.boundary); show('boundary-line', visibility.boundary)
+    show('district-lines', visibility.districts)
     show('search-radius-fill', Boolean(userLocation)); show('search-radius-line', Boolean(userLocation))
     const gapClick = (event: maplibregl.MapLayerMouseEvent) => {
       const feature = event.features?.[0]
@@ -189,6 +204,7 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
       const element = document.createElement('div')
       element.className = className
       if (className.includes('site-icon')) element.innerHTML = `<span class="project-gis-site-pin">${pinSvg}</span>`
+      if (className.includes('cluster-icon')) element.innerHTML = `<span>${className.match(/count-(\d+)/)?.[1] || ''}</span>`
       if (onClick) element.addEventListener('click', (event) => { event.stopPropagation(); onClick() })
       const item = new maplibregl.Marker({ element, anchor: className.includes('site-icon') ? 'bottom' : 'center' })
         .setLngLat([point.longitude, point.latitude])
@@ -212,11 +228,27 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
       popup.append(title, name, note)
       marker(charger, 'project-gis-3d-charger border', popup)
     })
-    if (visibility.pois && props.zoom >= 11) layers.pois.forEach((poi) => {
-      const popup = document.createElement('div'); popup.textContent = poi.name || 'Mapped activity POI'
-      marker(poi, 'project-gis-3d-poi', popup)
-    })
+    const candidateGroups = new Map<string, GisCandidate[]>()
     if (visibility.candidates) candidates.forEach((candidate) => {
+      const pixel = map.project([candidate.longitude, candidate.latitude])
+      const key = props.zoom >= 13 || candidate.candidate_id === selected?.candidate_id
+        ? candidate.candidate_id : `${Math.floor(pixel.x / 48)}:${Math.floor(pixel.y / 48)}`
+      const group = candidateGroups.get(key) || []
+      group.push(candidate)
+      candidateGroups.set(key, group)
+    })
+    candidateGroups.forEach((group) => {
+      if (group.length > 1) {
+        const point = { latitude: group.reduce((sum, item) => sum + item.latitude, 0) / group.length,
+          longitude: group.reduce((sum, item) => sum + item.longitude, 0) / group.length }
+        marker(point, `project-gis-cluster-icon count-${group.length}`, undefined, () => {
+          const bounds = new maplibregl.LngLatBounds()
+          group.forEach((item) => bounds.extend([item.longitude, item.latitude]))
+          fit3DBounds(map, bounds, 450, 13)
+        })
+        return
+      }
+      const candidate = group[0]
       const popup = document.createElement('div'); popup.className = 'project-gis-3d-popup'
       const root = createRoot(popup); popupRoots.current.push(root)
       root.render(<><strong>{candidate.name}</strong><p>Planning candidate · Suitability {candidate.suitability_score}/100 · {candidate.recommendation_status.replace(/_/g, ' ')}</p>
@@ -235,6 +267,22 @@ const ProjectGisMap3D = forwardRef<Map3DControls, Props>(function ProjectGisMap3
     return () => { markerRef.current.forEach((item) => item.remove()); markerRef.current = []
       popupRoots.current.forEach((item) => item.unmount()); popupRoots.current = [] }
   }, [ready, layers, candidates, selected, visibility, picked, userLocation, budgetInr, props.zoom, Boolean(props.onRemove)])
+
+  useEffect(() => {
+    poiMarkerRef.current.forEach((item) => item.remove())
+    poiMarkerRef.current = []
+    const map = mapRef.current
+    if (!map || !ready || !visibility.pois || props.zoom < 11) return
+    layers.pois.forEach((poi) => {
+      const popup = document.createElement('div')
+      popup.textContent = poi.name || 'Mapped activity POI'
+      const element = document.createElement('div')
+      element.className = 'project-gis-3d-poi'
+      poiMarkerRef.current.push(new maplibregl.Marker({ element }).setLngLat([poi.longitude, poi.latitude])
+        .setPopup(new maplibregl.Popup({ offset: 12 }).setDOMContent(popup)).addTo(map))
+    })
+    return () => { poiMarkerRef.current.forEach((item) => item.remove()); poiMarkerRef.current = [] }
+  }, [ready, layers.pois, visibility.pois, props.zoom])
 
   useEffect(() => {
     const map = mapRef.current

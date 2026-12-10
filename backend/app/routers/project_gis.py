@@ -1,9 +1,10 @@
 """Protected Phase 3 GIS screening and officer candidate decisions."""
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from shapely.geometry import shape
+from shapely.geometry import mapping, shape
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,7 +12,8 @@ from app.db.models import AuditEvent, Officer, ProjectGisAnalysis, ProjectGisCan
 from app.db.session import get_db
 from app.security.auth import approved_officer
 from app.security.projects import accessible_project
-from app.services.gis_geography import available_geographies, contains_point, resolve_project_boundary
+from app.models.projects import project_dict, project_settings
+from app.services.gis_geography import available_geographies, contains_point, district_boundaries_for_state, resolve_project_boundary, validate_officer_boundary
 from app.services.gis_osm import get_osm_snapshot
 from app.services.gis_scoring import (ALGORITHM_VERSION, GAP_WEIGHTS, SITE_WEIGHTS, PENDING_VERIFICATION, activity_score,
                                       haversine_km, road_access_score, suitability_score, validate_weights)
@@ -25,8 +27,13 @@ router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["project GIS"])
 class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     resolution: int | None = Field(default=None, ge=5, le=7)
-    gap_weights: dict[str, float] = Field(default_factory=lambda: GAP_WEIGHTS.copy())
-    site_weights: dict[str, float] = Field(default_factory=lambda: SITE_WEIGHTS.copy())
+    gap_weights: dict[str, float] | None = None
+    site_weights: dict[str, float] | None = None
+
+
+class PlanningBoundaryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    geometry: dict
 
 
 class CandidateChange(BaseModel):
@@ -54,17 +61,51 @@ async def get_geographies(project_id: int, officer: Officer = Depends(approved_o
     return {"success": True, "data": available_geographies()}
 
 
+@router.get("/gis/state-boundary")
+async def get_state_boundary(project_id: int, officer: Officer = Depends(approved_officer),
+                             db: AsyncSession = Depends(get_db)) -> dict:
+    project = await _project(db, project_id, officer)
+    try:
+        state_project = type("StateProject", (), {"geography_type": "state", "state": project.state})()
+        boundary, _ = resolve_project_boundary(state_project)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"success": True, "data": boundary}
+
+
+@router.put("/gis/planning-boundary")
+async def save_planning_boundary(project_id: int, payload: PlanningBoundaryRequest,
+                                 officer: Officer = Depends(approved_officer),
+                                 db: AsyncSession = Depends(get_db)) -> dict:
+    project = await _project(db, project_id, officer, edit=True)
+    if project.geography_type not in {"city", "highway_corridor", "custom"}:
+        raise HTTPException(422, "Officer-defined boundaries apply to city, corridor and custom projects.")
+    try:
+        polygon = validate_officer_boundary(payload.geometry, project.state)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    project.planning_boundary_geojson = mapping(polygon)
+    project.revision += 1
+    project.updated_at = datetime.now(timezone.utc)
+    db.add(AuditEvent(actor_officer_id=officer.id, project_id=project.id,
+                      event_type="PROJECT_BOUNDARY_UPDATED", event_metadata={"geography_type": project.geography_type}))
+    await db.commit()
+    await db.refresh(project)
+    return {"success": True, "data": project_dict(project, access="owner" if project.owner_officer_id == officer.id else "editor")}
+
+
 @router.post("/gis/analyze", status_code=201)
 async def analyze(project_id: int, payload: AnalyzeRequest, officer: Officer = Depends(approved_officer),
                   db: AsyncSession = Depends(get_db)) -> dict:
     project = await _project(db, project_id, officer, edit=True)
     try:
         resolve_project_boundary(project)
-        resolution = payload.resolution or (5 if project.geography_type == "state" else 6)
+        settings = project_settings(project).analysis
+        resolution = payload.resolution or settings.resolution
         if project.geography_type == "state" and resolution != 5:
             raise ValueError("State analysis uses H3 resolution 5 to keep the map and results bounded.")
-        gap_weights = validate_weights(payload.gap_weights, GAP_WEIGHTS)
-        site_weights = validate_weights(payload.site_weights, SITE_WEIGHTS)
+        gap_weights = validate_weights(payload.gap_weights if payload.gap_weights is not None else settings.gap_weights, GAP_WEIGHTS)
+        site_weights = validate_weights(payload.site_weights if payload.site_weights is not None else settings.site_weights, SITE_WEIGHTS)
         analysis = await run_analysis(db, project, officer.id, resolution=resolution,
                                       gap_weights=gap_weights, site_weights=site_weights)
     except (ValueError, FileNotFoundError) as exc:
@@ -123,14 +164,18 @@ async def source_status(project_id: int, officer: Officer = Depends(approved_off
                         db: AsyncSession = Depends(get_db)) -> dict:
     project = await _project(db, project_id, officer)
     analysis = await latest_analysis(db, project_id)
-    if analysis:
+    try:
+        current_boundary, current_geometry = resolve_project_boundary(project)
+    except ValueError as exc:
+        if not analysis:
+            raise HTTPException(422, str(exc)) from exc
+        current_boundary = current_geometry = None
+    if analysis and (current_boundary is None or analysis.boundary_shape_id == current_boundary["metadata"]["shape_id"]):
         boundary_file = analysis.boundary_geojson
         boundary = shape(boundary_file["features"][0]["geometry"])
     else:
-        try:
-            boundary_file, boundary = resolve_project_boundary(project)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+        analysis = None
+        boundary_file, boundary = current_boundary, current_geometry
     chargers = await known_chargers(db, boundary)
     metadata = analysis.source_metadata if analysis else {}
     generation = metadata.get("candidate_generation", {})
@@ -147,7 +192,7 @@ async def source_status(project_id: int, officer: Officer = Depends(approved_off
                                                  analysis.summary.get("mapped_pois", 0) if analysis else 0,
                                                  analysis.summary.get("candidate_locations", 0) if analysis else 0)
     return {"success": True, "data": {
-        "boundary": {"status": "verified_snapshot", "name": boundary_file["metadata"]["source_boundary_name"],
+        "boundary": {"status": boundary_file["metadata"]["status"], "name": boundary_file["metadata"]["source_boundary_name"],
                      "shape_id": boundary_file["metadata"]["shape_id"]},
         "known_chargers": {"status": "directory_snapshot", "count": len(chargers),
                            "snapshot_date": analysis.charger_snapshot_date if analysis else None},
@@ -181,8 +226,9 @@ async def get_layers(project_id: int, version: int | None = Query(default=None, 
             if analysis is None:
                 raise
             current_boundary = None
+        current_changed = analysis is not None and current_boundary is not None and current_boundary["metadata"]["shape_id"] != analysis.boundary_shape_id
         boundary_file, boundary = (analysis.boundary_geojson, shape(analysis.boundary_geojson["features"][0]["geometry"])) \
-            if analysis else resolve_project_boundary(project)
+            if analysis and (version is not None or not current_changed) else resolve_project_boundary(project)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(422, str(exc)) from exc
     chargers, nearby_chargers = await charger_context(db, boundary)
@@ -194,7 +240,11 @@ async def get_layers(project_id: int, version: int | None = Query(default=None, 
     snapshot, status = (stored.payload, analysis.source_metadata.get("data_status", "cached_snapshot")) if stored and stored.payload \
         else await get_osm_snapshot(boundary_file, boundary, fetch=False)
     roads, pois, source = snapshot["roads"], snapshot["pois"], snapshot["metadata"] if status != "osm_snapshot_unavailable" else None
-    return {"success": True, "data": {"boundary": boundary_file, "chargers": chargers,
+    district_boundaries = (district_boundaries_for_state(boundary_file["metadata"]["state"])
+                           if boundary_file["metadata"]["geography_type"] == "state"
+                           else {"type": "FeatureCollection", "features": []})
+    return {"success": True, "data": {"boundary": boundary_file, "district_boundaries": district_boundaries,
+                                     "chargers": chargers,
                                      "nearby_chargers": nearby_chargers, "border_context_km": BORDER_CHARGER_CONTEXT_KM,
                                      "roads": roads, "pois": pois, "osm_metadata": source,
                                      "data_status": status,

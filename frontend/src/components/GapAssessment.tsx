@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react'
-import { AlertTriangle, ArrowUpRight, Calculator, Layers, RefreshCw, ShieldAlert, Zap } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, Calculator, Layers, RefreshCw, Zap } from 'lucide-react'
 import { analyzeGap, loadClassComparison, loadDistricts, loadStates } from '../services/chargerApi'
 import type { ClassComparisonResponse, DistrictOption, GapAssessmentResponse, GapWeights, StateOption, VehicleClass } from '../types/station'
 
@@ -14,6 +14,7 @@ export default function GapAssessment() {
   const [target, setTarget] = useState(25)
   const [weights, setWeights] = useState<GapWeights>(initialWeights)
   const [result, setResult] = useState<GapAssessmentResponse | null>(null)
+  const [editingAssessment, setEditingAssessment] = useState(false)
   const [loadingStates, setLoadingStates] = useState(true)
   const [loadingDistricts, setLoadingDistricts] = useState(false)
   const [analyzing, setAnalyzing] = useState(false)
@@ -76,6 +77,7 @@ export default function GapAssessment() {
         target_stations_per_district: target,
         weights,
       }))
+      setEditingAssessment(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The gap assessment could not be calculated.')
     } finally {
@@ -92,41 +94,30 @@ export default function GapAssessment() {
   const scoreStyle = assessment ? { '--score': `${assessment.score * 3.6}deg` } as CSSProperties : undefined
 
   return <div className="gap-page">
-    <div className="gap-intro">
-      <div><span className="gap-kicker"><Calculator size={13} /> TRANSPARENT PROXY MODEL</span><h2>Assess relative station scarcity</h2><p>Compare a district's directory counts with other districts in its state using explicit, editable assumptions.</p></div>
-      <div className="gap-proxy-notice"><ShieldAlert size={16} /><span>This is an exploratory station-count proxy, not a validated national infrastructure gap model.</span></div>
-    </div>
+    <div className="gap-intro"><h2>District coverage check</h2><p>Compare charging station records across districts in a state.</p></div>
 
     {error && <div className="analytics-alert gap-error" role="alert"><span>{error}</span><button onClick={() => setRetryKey((value) => value + 1)}>Retry</button></div>}
 
-    <div style={{ display: 'flex', gap: 12, marginBottom: 20 }}>
+    <div className="gap-view-switch" role="tablist" aria-label="Assessment type">
       <button
         type="button"
-        style={{
-          display: 'flex', alignItems: 'center', gap: 6, padding: '8px 16px', borderRadius: 8,
-          border: '1px solid #cbd5e1', cursor: 'pointer',
-          background: activeTab === 'district' ? '#0f766e' : '#ffffff',
-          color: activeTab === 'district' ? '#ffffff' : '#334155',
-          fontWeight: 600, fontSize: '0.9rem',
-        }}
+        className={activeTab === 'district' ? 'active' : ''}
+        role="tab" aria-selected={activeTab === 'district'}
         onClick={() => setActiveTab('district')}
       >
-        <Calculator size={15} /> District Scarcity Assessment
+        <Calculator size={16} /> District assessment
       </button>
       <button
         type="button"
-        style={{
-          display: 'flex', alignItems: 'center', gap: 6, padding: '8px 16px', borderRadius: 8,
-          border: '1px solid #cbd5e1', cursor: 'pointer',
-          background: activeTab === 'disparity' ? '#0f766e' : '#ffffff',
-          color: activeTab === 'disparity' ? '#ffffff' : '#334155',
-          fontWeight: 600, fontSize: '0.9rem',
-        }}
+        className={activeTab === 'disparity' ? 'active' : ''}
+        role="tab" aria-selected={activeTab === 'disparity'}
         onClick={() => setActiveTab('disparity')}
       >
-        <Zap size={15} /> India 2W/3W vs 4W Disparity Engine
+        <Zap size={16} /> Vehicle disparity
       </button>
     </div>
+
+    <details className="gap-model-details"><summary>How this assessment works</summary><p>This exploratory score compares station directory counts using editable assumptions. It is not a validated national infrastructure gap measure.</p></details>
 
     {activeTab === 'disparity' ? (
       <div className="gap-disparity-view" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -163,7 +154,7 @@ export default function GapAssessment() {
               </div>
             </div>
 
-            <div className="gap-factor-card">
+            <details className="calculator-result-details"><summary>District comparison <span>{disparityData.total_districts_analyzed} districts</span></summary><div className="calculator-result-details-body gap-factor-card">
               <header>
                 <div>
                   <h3>District Ranking Divergence Table</h3>
@@ -215,24 +206,24 @@ export default function GapAssessment() {
                   </tbody>
                 </table>
               </div>
-            </div>
+            </div></details>
 
-            <div className="gap-methodology-card">
-              <h3>Policy Takeaways for Planners & Evaluators</h3>
+            <details className="calculator-result-details"><summary>Planning notes and data limitations</summary><div className="calculator-result-details-body gap-methodology-card">
+              <h3>Planning notes</h3>
               <ul>
                 {disparityData.policy_takeaways.map((item, idx) => (
                   <li key={idx} style={{ marginBottom: 6 }}>{item}</li>
                 ))}
               </ul>
               <small>Uses synthetic demonstration registrations and BEE-attributed charging directory data. Registration flows are not active EV stock or verified VAHAN evidence.</small>
-            </div>
+            </div></details>
           </>
         )}
       </div>
     ) : (
-    <div className="gap-content-grid">
+    <div className={`gap-content-grid${assessment && !editingAssessment ? ' gap-content-result' : ''}`}>
       <form className="gap-form-card" onSubmit={submit}>
-        <div className="gap-form-heading"><div><h3>Assessment inputs</h3><p>All results are reproducible from these inputs.</p></div><span>1 state + 1 district</span></div>
+        <div className="gap-form-heading"><h3>Assessment inputs</h3></div>
 
         <label className="gap-field"><span>State / UT</span><select required value={state} disabled={loadingStates || !states.length} onChange={(event) => { setState(event.target.value); setResult(null); setError('') }}>
           <option value="">{loadingStates ? 'Loading states...' : 'Choose a state / UT'}</option>{states.map((item) => <option value={item.name} key={item.code}>{item.name}</option>)}
@@ -246,38 +237,39 @@ export default function GapAssessment() {
           <option value="">All classes</option><option value="2W">2W - two-wheelers</option><option value="3W">3W - three-wheelers</option><option value="4W">4W - cars / four-wheelers</option>
         </select></label>
 
-        <label className="gap-field target-field"><span>Illustrative target station rows per district</span><div><input type="number" min={1} max={10000} value={target} onChange={(event) => { setTarget(Number(event.target.value)); setResult(null) }} /><small>Assumption, not an official standard</small></div></label>
-
-        <div className="weight-heading"><strong>Scoring weights</strong><span>Normalized to 100% at calculation</span></div>
-        <WeightSlider label="Relative station scarcity" value={weights.station_scarcity} onChange={(value) => updateWeight('station_scarcity', value)} />
-        <WeightSlider label="Target shortfall" value={weights.target_shortfall} onChange={(value) => updateWeight('target_shortfall', value)} />
-        <WeightSlider label="Vehicle compatibility gap" value={weights.vehicle_compatibility} onChange={(value) => updateWeight('vehicle_compatibility', value)} />
-        <p className="weights-note">If compatibility records are unavailable, that factor is omitted and the remaining active weights are renormalized.</p>
+        <details className="gap-assumptions"><summary>Advanced assumptions</summary><div className="gap-assumptions-body">
+          <label className="gap-field target-field"><span>Target station records per district</span><div><input type="number" min={1} max={10000} value={target} onChange={(event) => { setTarget(Number(event.target.value)); setResult(null) }} /><small>Illustrative target, not an official standard</small></div></label>
+          <div className="weight-heading"><strong>Scoring weights</strong><span>Normalized to 100%</span></div>
+          <WeightSlider label="Relative station scarcity" value={weights.station_scarcity} onChange={(value) => updateWeight('station_scarcity', value)} />
+          <WeightSlider label="Target shortfall" value={weights.target_shortfall} onChange={(value) => updateWeight('target_shortfall', value)} />
+          <WeightSlider label="Vehicle compatibility gap" value={weights.vehicle_compatibility} onChange={(value) => updateWeight('vehicle_compatibility', value)} />
+          <p className="weights-note">When compatibility records are unavailable, the remaining weights are recalculated.</p>
+        </div></details>
         <button className="analyze-button" type="submit" disabled={!state || !district || loadingDistricts || analyzing || (weights.station_scarcity + weights.target_shortfall === 0 && (!vehicleClass || weights.vehicle_compatibility === 0))}>
           {analyzing ? <><RefreshCw size={15} className="spin" /> Calculating...</> : <><Calculator size={15} /> Analyze gap</>}
         </button>
       </form>
 
       <section className="gap-results" aria-live="polite">
-        {!assessment && !analyzing && <div className="gap-empty-state"><div><Calculator size={23} /></div><h3>Choose a geography to begin</h3><p>Analysis uses upstream district station counts, optional sampled vehicle compatibility, and the assumptions shown in the form.</p></div>}
+        {!assessment && !analyzing && <div className="gap-empty-state"><div><Calculator size={23} /></div><h3>Select a state and district</h3><p>The district score and comparison will appear here.</p></div>}
         {analyzing && <div className="gap-empty-state"><RefreshCw size={22} className="spin" /><h3>Calculating assessment</h3><p>Retrieving a capped station sample for the selected district.</p></div>}
         {assessment && result && <>
           <div className="gap-score-card">
-            <div className="gap-result-heading"><div><span className="gap-kicker">DISTRICT PROXY SCORE</span><h3>{assessment.district}, {assessment.state}</h3><p>Snapshot dated {result.meta.snapshot_date}</p></div><span className={`priority-pill priority-${assessment.priority.toLowerCase()}`}>{assessment.priority} priority</span></div>
+            <div className="gap-result-heading"><div><h3>{assessment.district}, {assessment.state}</h3><p>Directory snapshot {result.meta.snapshot_date}</p></div><div className="planning-result-actions"><span className={`priority-pill priority-${assessment.priority.toLowerCase()}`}>{assessment.priority} priority</span><button type="button" onClick={() => setEditingAssessment((value) => !value)}>{editingAssessment ? 'Hide inputs' : 'Edit inputs'}</button></div></div>
             <div className="score-summary">
               <div className={`score-dial score-${assessment.priority.toLowerCase()}`} style={scoreStyle}><div><strong>{assessment.score.toFixed(1)}</strong><span>/ 100</span></div></div>
               <div className="score-summary-copy"><strong>{assessment.explanation[0]}</strong><p>{assessment.explanation[1]}</p><div className="score-legend"><span>Monitor &lt;40</span><span>Medium 40-69</span><span>High 70+</span></div></div>
             </div>
           </div>
 
-          <div className="gap-evidence-grid">
+          <details className="calculator-result-details"><summary>Station records and ranking</summary><div className="calculator-result-details-body gap-evidence-grid">
             <article><span>District directory station rows</span><strong>{assessment.district_station_count.toLocaleString('en-IN')}</strong><small>/v1/cities aggregate; score uses this count</small></article>
             <article><span>District position</span><strong>{assessment.district_rank_by_station_count} <em>/ {assessment.districts_in_state}</em></strong><small>Sorted by station count, ascending</small></article>
             <article><span>Valid-coordinate records loaded</span><strong>{assessment.valid_coordinate_records_loaded}</strong><small>Of {assessment.records_available_in_filtered_district_query.toLocaleString('en-IN')} matching the district query</small></article>
             {vehicleClass && <article><span>{vehicleClass} compatible in sample</span><strong>{assessment.compatible_records_loaded} <em>/ {assessment.class_records_loaded} known</em></strong><small>{assessment.compatibility_sample_coverage_pct.toFixed(1)}% of filtered station query represented by rows with known compatibility</small></article>}
-          </div>
+          </div></details>
 
-          <div className="gap-factor-card">
+          <details className="calculator-result-details"><summary>Score breakdown</summary><div className="calculator-result-details-body gap-factor-card">
             <header><div><h3>Score breakdown</h3><p>100 x weighted mean of factor scores; active weights are normalized to 100%.</p></div><span>WEIGHTED</span></header>
             {assessment.factors.map((factor) => <div className="factor-row" key={factor.key}>
               <div className="factor-label"><strong>{factor.label}</strong><span>{factor.explanation}</span></div>
@@ -285,14 +277,13 @@ export default function GapAssessment() {
               <div className="factor-numbers"><strong>{Math.round(factor.value * 100)}%</strong><small>{Math.round(factor.applied_weight * 100)}% wt.</small></div>
             </div>)}
             {assessment.explanation.slice(2).map((item) => <p className="gap-reason" key={item}><ArrowUpRight size={13} />{item}</p>)}
-          </div>
+          </div></details>
 
-          <div className="gap-methodology-card">
-            <h3>Data scope and limitations</h3>
+          <details className="calculator-result-details"><summary>Data scope and limitations</summary><div className="calculator-result-details-body gap-methodology-card">
             <p>{result.meta.coverage_note}</p>
             <ul>{result.meta.limitations.map((item) => <li key={item}>{item}</li>)}</ul>
             <small>Source: {result.meta.publisher}. {result.meta.attribution}</small>
-          </div>
+          </div></details>
         </>}
       </section>
     </div>

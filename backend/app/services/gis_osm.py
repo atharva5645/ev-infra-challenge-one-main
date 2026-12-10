@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -144,15 +145,20 @@ async def get_osm_snapshot(boundary_file: dict, boundary, *, fetch: bool = False
     pois = []
     seen = set()
     for item in poi_response["elements"]:
-        center = item.get("center", item)
+        if not isinstance(item, dict) or item.get("type") is None or item.get("id") is None:
+            continue
+        center = item.get("center") or item
+        if not isinstance(center, dict):
+            continue
         lat, lon = center.get("lat"), center.get("lon")
         object_id = f"{item.get('type')}/{item.get('id')}"
-        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) or object_id in seen:
+        if (not isinstance(lat, (int, float)) or not isinstance(lon, (int, float))
+                or not math.isfinite(lat) or not math.isfinite(lon) or object_id in seen):
             continue
         if not boundary.covers(Point(lon, lat)):
             continue
         seen.add(object_id)
-        tags = item.get("tags", {})
+        tags = item.get("tags") if isinstance(item.get("tags"), dict) else {}
         pois.append({"osm_id": object_id, "latitude": lat, "longitude": lon,
                      "name": tags.get("name"), "amenity": tags.get("amenity"),
                      "shop": tags.get("shop"), "railway": tags.get("railway"),
@@ -160,16 +166,25 @@ async def get_osm_snapshot(boundary_file: dict, boundary, *, fetch: bool = False
     roads = []
     if road_response is not None:
         for item in road_response["elements"]:
-            points = [(point["lon"], point["lat"]) for point in item.get("geometry", [])]
+            if not isinstance(item, dict) or item.get("type") is None or item.get("id") is None:
+                continue
+            geometry = item.get("geometry")
+            if not isinstance(geometry, list):
+                continue
+            points = [(point["lon"], point["lat"]) for point in geometry
+                      if isinstance(point, dict) and isinstance(point.get("lon"), (int, float))
+                      and isinstance(point.get("lat"), (int, float))
+                      and math.isfinite(point["lon"]) and math.isfinite(point["lat"])]
             if len(points) < 2:
                 continue
             clipped = LineString(points).intersection(boundary)
             if clipped.is_empty or clipped.length <= 0:
                 continue
+            tags = item.get("tags") if isinstance(item.get("tags"), dict) else {}
             roads.append({"osm_id": f"{item['type']}/{item['id']}",
-                          "highway": item.get("tags", {}).get("highway"),
-                          "name": item.get("tags", {}).get("name"),
-                          "ref": item.get("tags", {}).get("ref"),
+                          "highway": tags.get("highway"),
+                          "name": tags.get("name"),
+                          "ref": tags.get("ref"),
                           "geometry": mapping(clipped.simplify(.00015, preserve_topology=True))})
     if not pois and road_response is None:
         if cached is not None:

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { CircleDot, RotateCcw, Scale, Wallet, AlertCircle, MapPin, CheckCircle2 } from 'lucide-react'
+import { RotateCcw, Scale, Wallet, AlertCircle, MapPin, CheckCircle2 } from 'lucide-react'
 import { loadStates, optimizeBudget } from '../services/chargerApi'
 import type { CandidateSite, OptimizePayload, OptimizeResponse } from '../types/planning'
 import type { StateOption } from '../types/station'
@@ -25,6 +25,7 @@ export default function BudgetOptimizer() {
   const [objective, setObjective] = useState<Objective>('balanced_equity')
   const [weights, setWeights] = useState(initialWeights.balanced_equity)
   const [result, setResult] = useState<OptimizeResponse | null>(null)
+  const [editingScenario, setEditingScenario] = useState(false)
   const [loadingStates, setLoadingStates] = useState(true)
   const [optimizing, setOptimizing] = useState(false)
   const [error, setError] = useState('')
@@ -98,6 +99,7 @@ export default function BudgetOptimizer() {
         weights,
         candidate_sites: sitesToInclude && sitesToInclude.length > 0 ? sitesToInclude : undefined,
       }))
+      setEditingScenario(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The budget scenario could not be calculated.')
     } finally {
@@ -108,21 +110,18 @@ export default function BudgetOptimizer() {
   const scenario = result?.data
   const budgetUsedPct = scenario && scenario.available_budget_inr > 0 ? scenario.budget_used_inr / scenario.available_budget_inr * 100 : 0
 
-  return <div className="planning-page">
-    <div className="planning-intro">
-      <div><span className="planning-kicker"><Scale size={13} /> BUDGET-CONSTRAINED SCENARIO</span><h2>Prioritize illustrative district opportunities</h2><p>Rank hypothetical one-station packages using directory station counts, an editable deployment mix and a fixed budget.</p></div>
-      <span className="planning-status planning-status-illustrative"><CircleDot size={13} /> Illustrative candidates</span>
-    </div>
-    <div className="planning-notice"><Wallet size={15} /><span>Districts come from the source directory, but these are not verified host sites. The score is a transparent relative station-scarcity proxy; demand, grid readiness, land access and site-specific costs are unavailable.</span></div>
+  return <div className="planning-page optimizer-page">
+    <div className="planning-intro"><h2>Budget scenario</h2><p>Compare illustrative district packages against your available budget.</p></div>
+    <details className="planning-model-details"><summary>About these recommendations</summary><p>Districts come from the source directory, but these are not verified host sites. Scores estimate relative station scarcity; demand, grid readiness, land access and site-specific costs are unavailable.</p></details>
     
     {transferredSites.length > 0 && (
       <div className="analytics-alert" style={{ background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e', marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', borderRadius: 8, border: '1px solid #f59e0b' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <MapPin size={18} style={{ color: '#d97706', flexShrink: 0 }} />
           <div>
-            <strong>Cross-Module Link: {transferredSites.length} Highway Dead Zone Candidate{transferredSites.length > 1 ? 's' : ''} Transferred from Trip Planner</strong>
+            <strong>{transferredSites.length} corridor sample {transferredSites.length > 1 ? 'gaps' : 'gap'} from Trip Planner</strong>
             <div style={{ fontSize: '0.85rem', marginTop: 2 }}>
-              High-deficit corridor segments converted into candidate deployment packages for budget ranking.
+              Review these locations before including them in a budget scenario.
             </div>
           </div>
         </div>
@@ -152,15 +151,16 @@ export default function BudgetOptimizer() {
 
     {error && <div className="analytics-alert planning-error" role="alert"><span>{error}</span><button onClick={() => setRetry((value) => value + 1)}>Retry state directory</button></div>}
 
-    <div className="planning-layout optimizer-layout">
+    <div className={`planning-layout optimizer-layout${scenario && !editingScenario ? ' planning-layout-result' : ''}`}>
       <form className="planning-form" onSubmit={submit}>
-        <div className="planning-form-heading"><div><h3>Optimization inputs</h3><p>Run a reproducible budget scenario.</p></div><button type="button" className="planning-reset" onClick={() => { setValues(initial); setObjective('balanced_equity'); setWeights(initialWeights.balanced_equity); setResult(null); setError('') }}><RotateCcw size={12} /> Reset</button></div>
+        <div className="planning-form-heading"><h3>Scenario inputs</h3><button type="button" className="planning-reset" onClick={() => { setValues(initial); setObjective('balanced_equity'); setWeights(initialWeights.balanced_equity); setResult(null); setError('') }}><RotateCcw size={12} /> Reset</button></div>
         <label className="planning-field"><span>State / UT</span><select required value={values.state} disabled={loadingStates || !states.length} onChange={(event) => change('state', event.target.value)}>
           <option value="">{loadingStates ? 'Loading states...' : 'Choose a state / UT'}</option>{states.map((item) => <option key={item.code} value={item.name}>{item.name}</option>)}
         </select></label>
         <label className="planning-field"><span>Available budget (₹)</span><input required type="number" min="0" max="1000000000000000" step="100000" value={values.budget} onChange={(event) => change('budget', event.target.value)} /><small>INR budget cap for the proposed packages</small></label>
         <label className="planning-field"><span>Optimization objective</span><select value={objective} onChange={(event) => changeObjective(event.target.value as Objective)}>{Object.entries(objectiveLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
 
+        <details className="planning-advanced"><summary>Deployment costs and scoring weights</summary><div className="planning-advanced-body">
         <div className="planning-section-heading"><strong>Deployment mix and cost assumptions</strong><span>Editable INR per station</span></div>
         <label className="planning-field planning-range-field"><span>AC share <b>{values.acShare}%</b><small>DC share {100 - (Number(values.acShare) || 0)}%</small></span><input type="range" min="0" max="100" step="5" value={values.acShare} onChange={(event) => change('acShare', event.target.value)} /></label>
         <div className="planning-field-grid planning-cost-grid">
@@ -172,15 +172,16 @@ export default function BudgetOptimizer() {
         <WeightSlider label="Candidate-area coverage" value={weights.coverage} onChange={(value) => changeWeight('coverage', value)} />
         <WeightSlider label="Relative gap reduction" value={weights.gap_reduction} onChange={(value) => changeWeight('gap_reduction', value)} />
         <WeightSlider label="Equity" value={weights.equity} onChange={(value) => changeWeight('equity', value)} />
-        <p className="weights-note">Presets vary by objective. You can adjust the weights; each must remain between 0 and 100%, and at least one must be positive.</p>
+        <p className="weights-note">Presets vary by objective. Each weight must remain between 0 and 100%, and at least one must be positive.</p>
+        </div></details>
         <button className="planning-submit" type="submit" disabled={!values.state || loadingStates || optimizing || Object.values(weights).every((value) => value === 0)}>{optimizing ? <><span className="planning-spinner" /> Ranking candidates...</> : <><Scale size={15} /> Run optimization</>}</button>
       </form>
 
       <section className="planning-results optimizer-results" aria-live="polite">
-        {!scenario && !optimizing && <div className="planning-empty"><Wallet size={25} /><h3>Configure a budget scenario</h3><p>The service will retrieve the selected state's district station directory, rank one hypothetical package per district and stay within the budget.</p></div>}
+        {!scenario && !optimizing && <div className="planning-empty"><Wallet size={25} /><h3>Set a state and budget</h3><p>Proposed packages and budget allocation will appear here.</p></div>}
         {optimizing && <div className="planning-empty"><span className="planning-spinner" /><h3>Ranking district opportunities</h3><p>Using the cached state directory and your selected objective, weights and budget.</p></div>}
         {scenario && result && <>
-          <div className="planning-result-head"><div><span className="planning-kicker">BUDGET SCENARIO</span><h3>{scenario.state}</h3><p>{objectiveLabels[scenario.objective as Objective]} · snapshot {result.meta.snapshot_date}</p></div><span className="planning-status planning-status-illustrative">HEURISTIC</span></div>
+          <div className="planning-result-head"><div><h3>{scenario.state}</h3><p>{objectiveLabels[scenario.objective as Objective]} · snapshot {result.meta.snapshot_date}</p></div><div className="planning-result-actions"><button type="button" onClick={() => setEditingScenario((value) => !value)}>{editingScenario ? 'Hide inputs' : 'Edit inputs'}</button></div></div>
           <div className="planning-result-kpis">
             <article><span>Budget used</span><strong>{inr(scenario.budget_used_inr)}</strong><small>Of {inr(scenario.available_budget_inr)}</small></article>
             <article><span>Budget remaining</span><strong>{inr(scenario.remaining_budget_inr)}</strong><small>Never exceeds available budget</small></article>
@@ -192,36 +193,25 @@ export default function BudgetOptimizer() {
             <div className="planning-budget-track"><i style={{ width: `${budgetUsedPct}%` }} /></div>
             <div className="planning-allocation-legend"><span><i className="allocation-ac" /> AC packages <b>{scenario.estimated_ac_installations}</b></span><span><i className="allocation-dc" /> DC packages <b>{scenario.estimated_dc_installations}</b></span></div>
           </div>
-          <div className="planning-result-card">
+          <details className="calculator-result-details"><summary>Candidate area estimate <span>{scenario.estimated_candidate_coverage_after_pct}% in this scenario</span></summary><div className="calculator-result-details-body">
             <div className="planning-section-heading"><strong>Candidate-area scenario</strong><span>Illustrative relative proxy</span></div>
             <div className="planning-before-after"><div><span>Baseline</span><b>{scenario.estimated_candidate_coverage_before_pct}%</b><small>{scenario.baseline_candidate_areas_covered} hypothetical areas covered</small></div><div className="planning-comparison-arrow">→</div><div><span>Estimated scenario</span><b>{scenario.estimated_candidate_coverage_after_pct}%</b><small>{scenario.estimated_candidate_areas_covered} of {scenario.ranked_candidates.length} areas receive one package</small></div></div>
             <p className="planning-footnote">Coverage here means the share of listed district candidates receiving one proposed package. It is not measured road, population or geographic service coverage.</p>
-          </div>
-          <div className="planning-result-card">
+          </div></details>
+          <div className="planning-result-card optimizer-area-card">
             <div className="planning-section-heading"><strong>Recommended areas</strong><span>{scenario.recommendations.length} selected</span></div>
             {!scenario.recommendations.length && <p className="planning-footnote">{scenario.empty_reason || 'No candidate package was selected.'}</p>}
-            <ol className="planning-recommendations">
-              {scenario.recommendations.map((item) => (
-                <li key={item.candidate_id} style={item.origin_type === 'trip_dead_zone' ? { borderLeft: '4px solid #f59e0b', paddingLeft: 10 } : undefined}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong>{item.site_name || item.district}</strong>
-                      {item.origin_type === 'trip_dead_zone' && (
-                        <span style={{ background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>
-                          🛣️ HIGHWAY DEAD ZONE
-                        </span>
-                      )}
-                    </div>
-                    <span>{item.deployment_type} station · {item.existing_station_rows.toLocaleString('en-IN')} existing directory station rows</span>
-                    <small>{item.reason}</small>
-                  </div>
-                  <b>{inr(item.estimated_cost_inr)}</b>
-                </li>
-              ))}
-            </ol>
+            {scenario.recommendations.length > 0 && <div className="optimizer-area-table" role="table" aria-label="Recommended areas">
+              <div className="optimizer-area-header" role="row"><span role="columnheader">Area</span><span role="columnheader">Station</span><span role="columnheader">Listed stations</span><span role="columnheader">Estimate</span></div>
+              <div className="optimizer-area-rows">{scenario.recommendations.map((item) => <div className="optimizer-area-row" role="row" key={item.candidate_id}>
+                <div className="optimizer-area-name" role="cell"><strong>{item.site_name || item.district}</strong>{item.origin_type === 'trip_dead_zone' && <small>Corridor sample gap</small>}<details className="optimizer-area-reason"><summary>Why this area?</summary><p>{item.reason}</p></details></div>
+                <span role="cell">{item.deployment_type}</span>
+                <span role="cell">{item.existing_station_rows.toLocaleString('en-IN')}</span>
+                <b role="cell">{inr(item.estimated_cost_inr)}</b>
+              </div>)}</div>
+            </div>}
           </div>
-          <div className="planning-result-card planning-formula">
-            <strong>Ranking method</strong>
+          <details className="calculator-result-details"><summary>Ranking method and data sources</summary><div className="calculator-result-details-body planning-formula">
             <p>{scenario.scoring_method}</p>
             <p>Applied weights: coverage {Math.round(scenario.weights_applied.coverage * 100)}%, gap reduction {Math.round(scenario.weights_applied.gap_reduction * 100)}%, equity {Math.round(scenario.weights_applied.equity * 100)}%. One hypothetical package is considered per district. No diminishing-returns curve is shown because the candidate source supplies no verified site-level or demand data.</p>
             
@@ -249,7 +239,7 @@ export default function BudgetOptimizer() {
             <strong>Candidate data and limitations</strong>
             <p>{result.meta.candidate_scope} · {result.meta.source} · {result.meta.station_count_unit}.</p>
             <ul>{result.meta.limitations.map((item) => <li key={item}>{item}</li>)}</ul>
-          </div>
+          </div></details>
         </>}
       </section>
     </div>

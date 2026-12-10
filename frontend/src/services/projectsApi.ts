@@ -1,8 +1,19 @@
 import { privateRequest } from './auth'
 
+export type ProjectSettings = {
+  map: { view_mode: '2d' | '3d'; basemap: 'street' | 'satellite'; focus: 'project' | 'sites'; layers: {
+    boundary: boolean; districts: boolean; chargers: boolean; borderChargers: boolean
+    gaps: boolean; roads: boolean; candidates: boolean; pois: boolean
+  } }
+  analysis: { resolution: 5 | 6 | 7; gap_weights: Record<string, number>; site_weights: Record<string, number> }
+  budget_weights: { suitability: number; gap: number; demand: number; road: number }
+}
+
 export type Project = {
   id: number; project_code: string; name: string; geography_type: string
   state: string; district: string | null; geography_reference: string | null
+  planning_boundary_geojson: GeoJSON.Polygon | null
+  settings: ProjectSettings
   objective: string; target_year: number; budget_paise: number; status: string
   owner_officer_id: number; revision: number; created_at: string; updated_at: string
   access: string
@@ -17,8 +28,23 @@ export const getProject = (id: number) => privateRequest<Project>(`/api/v1/proje
 export const createProject = (input: ProjectInput) => privateRequest<Project>('/api/v1/projects', { method: 'POST', ...json(input) })
 export const updateProject = (id: number, input: Partial<ProjectInput> & { status?: string; revision: number }) =>
   privateRequest<Project>(`/api/v1/projects/${id}`, { method: 'PATCH', ...json(input) })
+export const updateProjectSettings = (id: number, revision: number, settings: ProjectSettings) =>
+  privateRequest<Project>(`/api/v1/projects/${id}/settings`, { method: 'PATCH', ...json({ revision, settings }) })
 export const deleteProject = (id: number) =>
   privateRequest<{ id: number }>(`/api/v1/projects/${id}`, { method: 'DELETE' })
+export const getProjectStateBoundary = (id: number) =>
+  privateRequest<GeoJSON.FeatureCollection>(`/api/v1/projects/${id}/gis/state-boundary`)
+export const saveProjectPlanningBoundary = (id: number, geometry: GeoJSON.Polygon) =>
+  privateRequest<Project>(`/api/v1/projects/${id}/gis/planning-boundary`, { method: 'PUT', ...json({ geometry }) })
+
+export type ProjectMember = { officer_id: number; name: string; email: string; project_role: 'viewer' | 'editor'; created_at: string }
+export const listProjectMembers = (id: number) => privateRequest<ProjectMember[]>(`/api/v1/projects/${id}/members`)
+export const inviteProjectMember = (id: number, email: string, project_role: 'viewer' | 'editor') =>
+  privateRequest<ProjectMember>(`/api/v1/projects/${id}/members`, { method: 'POST', ...json({ email, project_role }) })
+export const changeProjectMemberRole = (id: number, officerId: number, project_role: 'viewer' | 'editor') =>
+  privateRequest<ProjectMember>(`/api/v1/projects/${id}/members/${officerId}`, { method: 'PATCH', ...json({ project_role }) })
+export const revokeProjectMember = (id: number, officerId: number) =>
+  privateRequest<{ officer_id: number }>(`/api/v1/projects/${id}/members/${officerId}`, { method: 'DELETE' })
 
 export const listOfficers = () => privateRequest<import('./auth').Officer[]>('/api/v1/admin/officers')
 export const approveOfficer = (id: number, approval_status: string) =>

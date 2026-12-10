@@ -1,27 +1,28 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import L from 'leaflet'
-import { Circle, CircleMarker, GeoJSON, MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { Expand, Focus, LocateFixed, MapPin, Shrink } from 'lucide-react'
+import { Circle, CircleMarker, GeoJSON, MapContainer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet'
 import ResilientTileLayer from '../components/ResilientTileLayer'
+import AdaptiveSatelliteLayer from '../components/AdaptiveSatelliteLayer'
 import NearbyCostEstimate from './NearbyCostEstimate'
 import CandidateCostPopup from './CandidateCostPopup'
 import type { GisCandidate, GisCell, GisLayers } from '../services/gisApi'
+import type { ProjectSettings } from '../services/projectsApi'
 import type { Map3DControls } from './ProjectGisMap3D'
 
 const ProjectGisMap3D = lazy(() => import('./ProjectGisMap3D'))
 
-export type GisVisibility = { boundary: boolean; chargers: boolean; borderChargers: boolean; gaps: boolean; roads: boolean; candidates: boolean; pois: boolean }
-const noBorderChargers: GisLayers['nearby_chargers'] = []
+export type GisVisibility = { boundary: boolean; districts: boolean; chargers: boolean; borderChargers: boolean; gaps: boolean; roads: boolean; candidates: boolean; pois: boolean }
 type MapCamera = { latitude: number; longitude: number; zoom: number }
 
-function FitBoundary({ boundary, nearbyChargers, cameraRef }: { boundary: GeoJSON.FeatureCollection; nearbyChargers: GisLayers['nearby_chargers']; cameraRef: MutableRefObject<MapCamera | null> }) {
+function FitBoundary({ boundary, cameraRef, sites, focus }: { boundary: GeoJSON.FeatureCollection; cameraRef: MutableRefObject<MapCamera | null>; sites: GisCandidate[]; focus: 'project' | 'sites' }) {
   const map = useMap()
   useEffect(() => {
     const camera = cameraRef.current
     if (camera) { map.setView([camera.latitude, camera.longitude], camera.zoom); return }
-    const bounds = L.geoJSON(boundary).getBounds()
-    nearbyChargers.forEach((charger) => bounds.extend([charger.latitude, charger.longitude]))
-    map.fitBounds(bounds, { padding: [18, 18] })
-  }, [map, boundary, nearbyChargers, cameraRef])
+    const bounds = focus === 'sites' && sites.length ? L.latLngBounds(sites.map((item) => [item.latitude, item.longitude] as [number, number])) : L.geoJSON(boundary).getBounds()
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 13 })
+  }, [map, boundary, cameraRef, sites, focus])
   return null
 }
 
@@ -79,14 +80,19 @@ function candidateIcon(candidate: GisCandidate, selected: boolean, zoom: number)
   })
 }
 
+function clusterIcon(count: number): L.DivIcon {
+  return L.divIcon({ className: 'project-gis-cluster-icon', html: `<span>${count}</span>`,
+    iconSize: [38, 38], iconAnchor: [19, 19] })
+}
+
 const radiusOptions = [3, 5, 10, 15, 25, 50]
 type MapPoint = { latitude: number; longitude: number }
 const withinRadius = (origin: MapPoint, point: MapPoint, radiusKm: number) =>
   L.latLng(origin.latitude, origin.longitude).distanceTo([point.latitude, point.longitude]) <= radiusKm * 1000
 
-export default function ProjectGisMap({ layers, cells, candidates, selected, onSelect, onRemove, visibility, onPick, picked, candidateNotice, budgetInr }:
+export default function ProjectGisMap({ layers, cells, candidates, selected, onSelect, onRemove, visibility, preferences, onPick, picked, candidateNotice, budgetInr }:
   { layers: GisLayers; cells: GisCell[]; candidates: GisCandidate[]; selected: GisCandidate | null
-    onSelect: (candidate: GisCandidate) => void; onRemove?: (candidate: GisCandidate) => void; visibility: GisVisibility
+    onSelect: (candidate: GisCandidate) => void; onRemove?: (candidate: GisCandidate) => void; visibility: GisVisibility; preferences: ProjectSettings['map']
     onPick?: (point: { latitude: number; longitude: number }) => void
     picked: { latitude: number; longitude: number } | null; candidateNotice: string | null; budgetInr: number }) {
   const center = useMemo(() => L.geoJSON(layers.boundary).getBounds().getCenter(), [layers.boundary])
@@ -94,7 +100,7 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
   const mapShellRef = useRef<HTMLDivElement | null>(null)
   const cameraRef = useRef<MapCamera | null>(null)
   const map3DRef = useRef<Map3DControls | null>(null)
-  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d')
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>(preferences.view_mode)
   const [webglError, setWebglError] = useState(false)
   const [extrusion, setExtrusion] = useState(false)
   const [terrain, setTerrain] = useState(true)
@@ -103,7 +109,7 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
   const [buildingsUnavailable, setBuildingsUnavailable] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [fullscreenError, setFullscreenError] = useState('')
-  const [basemap, setBasemap] = useState<'street' | 'satellite'>('satellite')
+  const [basemap, setBasemap] = useState<'street' | 'satellite'>(preferences.basemap)
   const [zoom, setZoom] = useState(9)
   const [tilesUnavailable, setTilesUnavailable] = useState(false)
   const [userLocation, setUserLocation] = useState<MapPoint | null>(null)
@@ -127,6 +133,23 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
     ? candidates.filter((item) => item.is_active !== false && item.recommendation_status !== 'rejected' && withinRadius(userLocation, item, radiusKm))
     : candidates, [candidates, radiusKm, userLocation])
   const activeSites = useMemo(() => candidates.filter((item) => item.is_active !== false && item.recommendation_status !== 'rejected'), [candidates])
+  const candidateGroups = useMemo(() => {
+    if (zoom >= 13) return nearbyCandidates.map((candidate) => [candidate])
+    const groups = new Map<string, GisCandidate[]>()
+    for (const candidate of nearbyCandidates) {
+      const pixel = L.CRS.EPSG3857.latLngToPoint(L.latLng(candidate.latitude, candidate.longitude), zoom)
+      const key = candidate.candidate_id === selected?.candidate_id ? `selected-${candidate.candidate_id}`
+        : `${Math.floor(pixel.x / 48)}:${Math.floor(pixel.y / 48)}`
+      const group = groups.get(key) || []
+      group.push(candidate)
+      groups.set(key, group)
+    }
+    return [...groups.values()]
+  }, [nearbyCandidates, selected?.candidate_id, zoom])
+  function focusGroup(group: GisCandidate[]) {
+    const bounds = L.latLngBounds(group.map((item) => [item.latitude, item.longitude] as [number, number]))
+    mapRef.current?.fitBounds(bounds, { padding: [80, 80], maxZoom: 13 })
+  }
   function focusSites() {
     if (!activeSites.length) return
     if (viewMode === '3d') { map3DRef.current?.fitSites(activeSites); return }
@@ -190,10 +213,11 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
     <div className="project-gis-map-controls" aria-label="Map view controls">
       <div className="project-gis-view-toggle" role="group" aria-label="Map view"><button type="button" aria-pressed={viewMode === '2d'} className={viewMode === '2d' ? 'active' : ''} onClick={() => switchView('2d')}>2D</button><button type="button" aria-pressed={viewMode === '3d'} className={viewMode === '3d' ? 'active' : ''} onClick={() => switchView('3d')}>3D</button></div>
       <div className="project-gis-basemaps"><button type="button" className={basemap === 'street' ? 'active' : ''} onClick={() => { setBasemap('street'); setTilesUnavailable(false) }}>Street</button><button type="button" className={basemap === 'satellite' ? 'active' : ''} onClick={() => { setBasemap('satellite'); setTilesUnavailable(false) }}>Satellite</button></div>
-      <button type="button" aria-pressed={isFullscreen} onClick={() => void toggleFullscreen()}>{isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
-      <button type="button" disabled={locating} onClick={locate}>{locating ? 'Locating…' : userLocation ? 'Update location' : 'Locate me'}</button>
-      <button type="button" onClick={() => viewMode === '3d' ? map3DRef.current?.fitProject() : mapRef.current?.fitBounds(L.geoJSON(layers.boundary).getBounds(), { padding: [18, 18] })}>Project area</button>
-      {activeSites.length > 0 && <button type="button" onClick={focusSites}>Candidate sites</button>}
+      <span className="project-gis-control-divider" aria-hidden="true" />
+      <button type="button" aria-pressed={isFullscreen} onClick={() => void toggleFullscreen()}>{isFullscreen ? <Shrink size={15} aria-hidden="true" /> : <Expand size={15} aria-hidden="true" />}{isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
+      <button type="button" disabled={locating} onClick={locate}><LocateFixed size={15} aria-hidden="true" />{locating ? 'Locating…' : userLocation ? 'Update location' : 'Locate me'}</button>
+      <button type="button" onClick={() => viewMode === '3d' ? map3DRef.current?.fitProject() : mapRef.current?.fitBounds(L.geoJSON(layers.boundary).getBounds(), { padding: [48, 48], maxZoom: 13 })}><Focus size={15} aria-hidden="true" />Project area</button>
+      {activeSites.length > 0 && <button type="button" onClick={focusSites}><MapPin size={15} aria-hidden="true" />Candidate sites</button>}
       {viewMode === '3d' && <label className="project-gis-3d-option" title="Gap cells appear below zoom 15; height represents the saved gap score"><input type="checkbox" checked={extrusion} onChange={(event) => setExtrusion(event.target.checked)} />Extrude gaps</label>}
       {viewMode === '3d' && <label className="project-gis-3d-option" title={terrainUnavailable ? 'Terrain source unavailable' : 'Elevation tiles'}><input type="checkbox" checked={terrain} disabled={terrainUnavailable} onChange={(event) => setTerrain(event.target.checked)} />Terrain</label>}
       {viewMode === '3d' && <label className="project-gis-3d-option" title="Show mapped OSM building footprints at zoom 15+. Height is illustrative where source height is unavailable."><input type="checkbox" checked={buildings} onChange={(event) => { setBuildings(event.target.checked); setBuildingsUnavailable(false) }} />Buildings</label>}
@@ -201,22 +225,20 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
     {fullscreenError && <div className="project-gis-3d-error" role="alert">{fullscreenError}</div>}
     {webglError && <div className="project-gis-3d-error" role="alert">3D view is not available on this device or browser. Continue using the 2D map.</div>}
     {viewMode === '3d' && buildingsUnavailable && <div className="project-gis-tile-notice" role="status">Building tiles could not load. Turn Buildings off and on to retry.</div>}
-    {(tilesUnavailable || (viewMode === '2d' && basemap === 'street' && zoom >= 16)) && <div className="project-gis-tile-notice" role="status">{tilesUnavailable ? 'Map background unavailable. Boundary and candidate layers remain available.' : 'Building detail varies by area. Try Satellite or a different map location.'}</div>}
+    {tilesUnavailable && <div className="project-gis-tile-notice" role="status">Map background unavailable. Boundary and candidate layers remain available.</div>}
     {onPick && <div className="project-gis-pick-notice" role="status">Click the map to choose a manual planning point.</div>}
     {viewMode === '3d' ? <Suspense fallback={<div className="project-gis-3d-loading" role="status">Loading 3D map…</div>}><ProjectGisMap3D key={`${basemap}-${layers.boundary.metadata?.shape_id || ''}`} ref={map3DRef}
       layers={layers} cells={cells} candidates={nearbyCandidates} selected={selected} onSelect={onSelect} onRemove={onRemove} visibility={visibility}
       onPick={onPick} picked={picked} userLocation={userLocation} radiusKm={radiusKm} budgetInr={budgetInr} basemap={basemap}
-      initialCamera={cameraRef.current} onCamera={(camera) => { cameraRef.current = camera }} zoom={zoom}
+      initialCamera={cameraRef.current} initialFocus={preferences.focus} onCamera={(camera) => { cameraRef.current = camera }} zoom={zoom}
       extrusion={extrusion} terrain={terrain} buildings={buildings} onTerrainUnavailable={() => { setTerrain(false); setTerrainUnavailable(true) }}
       onBuildingsUnavailable={() => setBuildingsUnavailable(true)}
       onZoom={setZoom}
       onMapError={() => { setWebglError(true); setViewMode('2d') }} /></Suspense> :
     <MapContainer ref={mapRef} center={[center.lat, center.lng]} zoom={9} maxZoom={19} zoomControl={false} style={{ height: '100%', width: '100%' }} scrollWheelZoom>
       {basemap === 'street' ? <ResilientTileLayer preferOpenStreetMap onTilesStatusChange={setTilesUnavailable} />
-        : <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-          attribution="Imagery &copy; Esri, Maxar, Earthstar Geographics, and the GIS User Community"
-          maxNativeZoom={19} maxZoom={19} eventHandlers={{ tileload: () => setTilesUnavailable(false), tileerror: () => setTilesUnavailable(true) }} />}
-      <FitBoundary boundary={layers.boundary} nearbyChargers={visibility.borderChargers ? layers.nearby_chargers : noBorderChargers} cameraRef={cameraRef} />
+        : <AdaptiveSatelliteLayer onTilesStatusChange={setTilesUnavailable} />}
+      <FitBoundary boundary={layers.boundary} cameraRef={cameraRef} sites={activeSites} focus={preferences.focus} />
       <RememberCamera cameraRef={cameraRef} />
       <MapAttribution />
       <ZoomLevel onChange={setZoom} />
@@ -230,6 +252,9 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
           fillColor: value >= 70 ? '#e88769' : value >= 50 ? '#f1c26f' : '#88c5a8', fillOpacity: highlighted ? .3 : basemap === 'satellite' ? .12 : .27 }
       }} />}
       {visibility.roads && layers.roads.length > 0 && <GeoJSON data={roads} style={{ color: '#536bb5', weight: 2, opacity: .78 }} />}
+      {visibility.districts && layers.district_boundaries?.features.length > 0 && <GeoJSON data={layers.district_boundaries}
+        style={{ color: '#3b6780', weight: 1, opacity: .68, fillOpacity: 0 }}
+        onEachFeature={(feature, layer) => layer.bindTooltip(String(feature.properties?.shapeName || 'District'), { sticky: true })} />}
       {visibility.boundary && <GeoJSON data={layers.boundary} style={{ color: '#254a68', weight: 2.5, fillOpacity: 0 }} />}
       {userLocation && <><Circle center={[userLocation.latitude, userLocation.longitude]} radius={radiusKm * 1000} interactive={false}
         pathOptions={{ color: '#2563eb', fillColor: '#2563eb', fillOpacity: .07, weight: 1.5, dashArray: '6 5' }} />
@@ -246,7 +271,13 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
         radius={6} pathOptions={{ color: '#0f5f77', fillColor: '#fff', fillOpacity: .85, weight: 2, bubblingMouseEvents: false }}>
         <Popup className="project-gis-point-popup"><strong>Charger record outside project area</strong><p>{charger.name}</p><small>{[charger.district, charger.state].filter(Boolean).join(', ') || charger.address || 'Location details unavailable'}</small><small>{charger.distance_to_boundary_km} km from the project border, straight-line.</small><small>Source: {charger.source}. Operational status is unverified.</small></Popup>
       </CircleMarker>)}
-      {visibility.candidates && nearbyCandidates.map((candidate) => <Marker key={candidate.candidate_id}
+      {visibility.candidates && candidateGroups.map((group) => group.length > 1
+        ? <Marker key={`cluster-${group.map((item) => item.candidate_id).join('-')}`}
+            position={[group.reduce((sum, item) => sum + item.latitude, 0) / group.length,
+              group.reduce((sum, item) => sum + item.longitude, 0) / group.length]}
+            icon={clusterIcon(group.length)} title={`${group.length} potential sites. Click to zoom in.`}
+            eventHandlers={{ click: () => focusGroup(group) }} />
+        : (() => { const candidate = group[0]; return <Marker key={candidate.candidate_id}
         position={[candidate.latitude, candidate.longitude]} icon={candidateIcon(candidate, selected?.candidate_id === candidate.candidate_id, zoom)}
         eventHandlers={{ click: () => onSelect(candidate) }}>
         <Popup className="project-gis-point-popup"><strong>{candidate.name}</strong><p>Planning candidate · Suitability {candidate.suitability_score}/100 · {candidate.recommendation_status.replace(/_/g, ' ')}</p>
@@ -255,17 +286,24 @@ export default function ProjectGisMap({ layers, cells, candidates, selected, onS
             ? <small>This candidate is inactive or rejected. Review its status before using it in a cost scenario.</small>
             : <CandidateCostPopup budgetInr={budgetInr} />}
           {candidate.source_type === 'officer_manual' && onRemove && <button type="button" className="project-gis-remove-manual" onClick={(event) => { event.stopPropagation(); onRemove(candidate) }}>Remove manual site</button>}</Popup>
-      </Marker>)}
+      </Marker> })())}
       {picked && <CircleMarker center={[picked.latitude, picked.longitude]} radius={8}
         pathOptions={{ color: '#b45309', fillColor: '#fbbf24', fillOpacity: .85, weight: 2, bubblingMouseEvents: false }}>
         <Popup>Officer-selected point · confirm below the map</Popup>
       </CircleMarker>}
     </MapContainer>}
   </div>
-    {cells.length > 0 && <div className="project-gis-gap-summary" aria-label="Gap score distribution">
-      <strong>Gap score distribution</strong><span><i className="gis-gap-high" />High {highGapCount}</span><span><i className="gis-gap-moderate" />Moderate {moderateGapCount}</span><span><i className="gis-gap-lower" />Lower {lowerGapCount}</span>
-      <small>{zoom >= 15 ? 'Gap cells are hidden at close zoom. Zoom out to review coverage gaps.' : 'Hexagons show charger coverage, not buildable land. Coastal boundary polygons can include water; use candidate markers for mapped locations and verify land, access and power before planning a station.'}</small>
-    </div>}
+    {cells.length > 0 && <section className="project-gis-gap-summary" aria-label="Gap score distribution">
+      <div className="project-gis-gap-heading"><strong>Coverage gaps</strong><span>{cells.length} areas screened</span></div>
+      <div className="project-gis-gap-track" role="img" aria-label={`${highGapCount} high, ${moderateGapCount} moderate, ${lowerGapCount} lower gap areas`}>
+        <span className="gis-gap-high" style={{ width: `${highGapCount / cells.length * 100}%` }} />
+        <span className="gis-gap-moderate" style={{ width: `${moderateGapCount / cells.length * 100}%` }} />
+        <span className="gis-gap-lower" style={{ width: `${lowerGapCount / cells.length * 100}%` }} />
+      </div>
+      <div className="project-gis-gap-footer"><div className="project-gis-gap-values"><span><i className="gis-gap-high" />High <b>{highGapCount}</b></span><span><i className="gis-gap-moderate" />Moderate <b>{moderateGapCount}</b></span><span><i className="gis-gap-lower" />Lower <b>{lowerGapCount}</b></span></div>
+        <details><summary>About gap scores</summary><p>Hexagons indicate coverage gaps, not buildable sites. Check land, access and power before selecting a location; coastal areas may include water.</p></details></div>
+      {zoom >= 15 && <small className="project-gis-gap-zoom-note">Zoom out to see gap cells on the map.</small>}
+    </section>}
     {selectedCell && <div className="project-gis-cell-detail" role="status"><div><strong>Selected gap cell · {selectedCell.coverage_gap_score}/100</strong><button type="button" onClick={() => setSelectedCellId(null)} aria-label="Close gap cell details">×</button></div>
       <p>{selectedCell.coverage_gap_score >= 70 ? 'High' : selectedCell.coverage_gap_score >= 50 ? 'Moderate' : 'Lower'} coverage gap · {selectedCell.existing_charger_count} known charger records inside this cell · Nearest known charger {selectedCell.nearest_charger_distance_km === null ? 'unavailable' : `${selectedCell.nearest_charger_distance_km} km away (straight-line)`}.</p>
       <small>This hexagon is not a proposed installation site. It may contain water. Road proximity and mapped activity also affect the score; directory records do not confirm current operation.</small>

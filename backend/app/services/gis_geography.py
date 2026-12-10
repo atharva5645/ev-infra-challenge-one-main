@@ -1,11 +1,12 @@
 """Source-traceable Indian state and district geometry for planning projects."""
 import json
 import re
+from hashlib import sha256
 from functools import lru_cache
 from pathlib import Path
 
 import h3
-from shapely.geometry import MultiPolygon, Point, Polygon, shape
+from shapely.geometry import MultiPolygon, Point, Polygon, mapping, shape
 from shapely.geometry.base import BaseGeometry
 
 from app.db.models import Project
@@ -55,6 +56,49 @@ def available_geographies() -> list[dict]:
     return [{"name": name, "districts": sorted(districts)} for name, districts in sorted(by_state.items())]
 
 
+def district_boundaries_for_state(state_name: str) -> dict:
+    """Return the source-listed district polygons belonging to one state."""
+    _, districts, crosswalk = _national_data()
+    shape_ids = {item["shape_id"] for item in crosswalk["assignments"]
+                 if _state_key(item["state"]) == _state_key(state_name)
+                 and item["district"] != "DATA NOT AVAILABLE"}
+    features = [feature for feature in districts["features"]
+                if feature["properties"]["shapeID"] in shape_ids]
+    return {"type": "FeatureCollection", "features": features}
+
+
+def validate_officer_boundary(geometry_data: dict, state_name: str) -> Polygon:
+    """Accept a bounded, valid polygon drawn by an officer; do not infer one from a name."""
+    if len(json.dumps(geometry_data)) > 12000:
+        raise ValueError("The planning polygon is too detailed. Use up to 100 corners.")
+    try:
+        polygon = shape(geometry_data)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Draw a valid planning polygon on the map.") from exc
+    if isinstance(polygon, Polygon) and not polygon.is_valid and not polygon.is_empty:
+        # Four clicked corners can form a bow-tie if the officer draws one side
+        # of a corridor and clicks the opposite side in reverse order. All four
+        # points on the convex hull identify an unambiguous quadrilateral.
+        corners = list(polygon.exterior.coords)[:-1]
+        if len(corners) == 4 and len(set(corners)) == 4:
+            hull = polygon.convex_hull
+            if isinstance(hull, Polygon) and len(hull.exterior.coords) == 5:
+                polygon = hull
+    if not isinstance(polygon, Polygon) or polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
+        raise ValueError("The boundary lines cross or the area is empty. Undo a corner and trace around the area in order.")
+    if len(polygon.exterior.coords) < 4 or len(polygon.exterior.coords) > 101 or polygon.interiors:
+        raise ValueError("Draw a polygon with 3 to 100 corners and no holes.")
+    west, south, east, north = polygon.bounds
+    if not (66 <= west < east <= 100 and 5 <= south < north <= 39):
+        raise ValueError("The planning polygon must lie within the India map extent.")
+    if polygon.area > 8:
+        raise ValueError("The planning polygon is too large for district-scale screening. Select a smaller area.")
+    state_boundary, state_polygon = resolve_project_boundary(type("State", (), {"geography_type": "state", "state": state_name})())
+    if not state_polygon.buffer(.15).intersects(polygon):
+        raise ValueError(f"The planning polygon must intersect {state_boundary['metadata']['source_boundary_name']}.")
+    return polygon
+
+
 def resolve_project_boundary(project: Project) -> tuple[dict, BaseGeometry]:
     states, districts, crosswalk = _national_data()
     state = next((item for item in states["features"]
@@ -75,8 +119,22 @@ def resolve_project_boundary(project: Project) -> tuple[dict, BaseGeometry]:
         feature = next(item for item in districts["features"]
                        if item["properties"]["shapeID"] == assignment["shape_id"])
         level, year, license_name = "ADM2", 2021, "ODbL 1.0"
+    elif project.geography_type in {"city", "highway_corridor", "custom"}:
+        if not project.planning_boundary_geojson:
+            raise ValueError("Draw and save a planning boundary before running GIS analysis.")
+        geometry = validate_officer_boundary(project.planning_boundary_geojson, project.state)
+        canonical = mapping(geometry)
+        identity = f"{project.geography_type}:{project.state}:{project.district or project.geography_reference or ''}:{json.dumps(canonical, sort_keys=True)}"
+        shape_id = f"officer-{sha256(identity.encode()).hexdigest()[:24]}"
+        label = project.district or project.geography_reference or project.name
+        feature = {"type": "Feature", "properties": {"shapeID": shape_id, "shapeName": label}, "geometry": canonical}
+        metadata = {"source": "Officer-defined planning polygon", "source_url": "", "source_version": "officer-v1",
+                    "shape_id": shape_id, "source_boundary_name": label, "boundary_year": "", "license": "Officer supplied",
+                    "geography_type": project.geography_type, "state": project.state, "district": project.district,
+                    "status": "officer_defined_not_field_surveyed"}
+        return {"type": "FeatureCollection", "metadata": metadata, "features": [feature]}, geometry
     else:
-        raise ValueError("GIS boundary analysis supports state and district projects. City, corridor and custom polygons require a validated source.")
+        raise ValueError("Unsupported geography type.")
     geometry = shape(feature["geometry"])
     if geometry.is_empty or not geometry.is_valid or geometry.area <= 0:
         raise ValueError("Selected geoBoundaries geometry is invalid.")
@@ -128,11 +186,17 @@ def contains_point(boundary: BaseGeometry, latitude: float, longitude: float) ->
 
 
 def clipped_h3_cells(boundary: BaseGeometry, resolution: int = 6) -> list[tuple[str, float, float, dict]]:
-    """Polyfill by cell centre and clip each displayed hex to the real polygon."""
+    """Cover the study area with H3 cells and clip every cell to its boundary."""
     from shapely.geometry import mapping
 
     cells = []
-    cell_ids = set(h3.geo_to_cells(mapping(boundary), resolution))
+    if boundary.area <= 8:
+        # Centre-only filling misses most cells along narrow officer-drawn
+        # corridors. Overlap filling follows the full strip instead.
+        cell_ids = set(h3.polygon_to_cells_experimental(
+            h3.geo_to_h3shape(mapping(boundary)), resolution, contain="overlap"))
+    else:
+        cell_ids = set(h3.geo_to_cells(mapping(boundary), resolution))
     # Centre-based polyfill misses small districts and some island components
     # at the default resolution. Keep at least one clipped cell per component.
     parts = boundary.geoms if isinstance(boundary, MultiPolygon) else (boundary,)
