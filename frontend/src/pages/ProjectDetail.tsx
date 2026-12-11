@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, CalendarDays, Clock3, Database, FileText, LayoutDashboard, MapPin, MapPinned, MoreHorizontal, Settings2, SlidersHorizontal, Target, Wallet } from 'lucide-react'
-import { getProject, updateProject, type Project } from '../services/projectsApi'
+import { getProject, MIN_PROJECT_BUDGET_INR, parseProjectBudgetPaise, updateProject, type Project } from '../services/projectsApi'
 import { getGisGeographies, type GisGeography } from '../services/gisApi'
 import VahanIntelligence from './VahanIntelligence'
 import ProjectGis from './ProjectGis'
@@ -43,14 +43,11 @@ export default function ProjectDetail({ embedded = false }: { embedded?: boolean
     if (!project) return
     setError(''); setSaved(false); setSaving(true)
     try {
-      if (!/^\d+(\.\d{1,2})?$/.test(budget)) throw new Error('Enter a valid INR amount.')
-      const [whole, fraction = ''] = budget.split('.')
-      const paise = BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2))
-      if (paise > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Budget exceeds the supported amount.')
+      const budget_paise = parseProjectBudgetPaise(budget)
       const result = await updateProject(id, {
         revision: project.revision, name: project.name, geography_type: project.geography_type,
         state: project.state, district: project.district, geography_reference: project.geography_reference,
-        objective: project.objective, target_year: project.target_year, budget_paise: Number(paise), status: project.status,
+        objective: project.objective, target_year: project.target_year, budget_paise, status: project.status,
       })
       setProject(result)
       setSaved(true)
@@ -112,7 +109,7 @@ export default function ProjectDetail({ embedded = false }: { embedded?: boolean
         </div></div>
         <div className="project-form-group"><div className="project-form-group-head"><span><Target size={18} aria-hidden="true" /></span><h3>Planning goals</h3></div><div className="project-form-grid">
           <label>Target year<input disabled={!edit} type="number" min="2026" max="2100" value={project.target_year} onChange={(e) => setProject({ ...project, target_year: Number(e.target.value) })} /></label>
-          <label>Planning budget (INR)<input disabled={!edit} inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
+          <label>Planning budget (INR)<input disabled={!edit} type="number" min={MIN_PROJECT_BUDGET_INR} step="any" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
           <label className="project-form-wide">Objective<textarea disabled={!edit} value={project.objective} onChange={(e) => setProject({ ...project, objective: e.target.value })} /></label>
         </div></div>
         {edit && <div className="project-form-actions"><button className="private-primary" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>{saved && <span role="status">Changes saved</span>}</div>}

@@ -65,8 +65,10 @@ async def import_dataset(
     source_name = source_name.strip()
     if not 3 <= len(source_name) <= 240:
         raise HTTPException(422, "Source name must contain 3 to 240 characters.")
-    if source_type not in {"official_aggregate", "other"}:
-        raise HTTPException(422, "Source type must be official_aggregate or other.")
+    if source_type not in {"official_aggregate", "other", "synthetic"}:
+        raise HTTPException(422, "Source type must be official_aggregate, other, or synthetic.")
+    if any(marker in filename.casefold() for marker in ("synthetic", "demo")):
+        source_type = "synthetic"
     if len(notes) > 4000:
         raise HTTPException(422, "Notes exceed 4,000 characters.")
     extracted = None
@@ -89,10 +91,12 @@ async def import_dataset(
     periods = sorted({f"{row['year']:04d}-{row['month']:02d}" for row in rows})
     quality = parsed["quality"]
     quality["warnings"].append("Imported aggregate has not been independently verified against VAHAN.")
+    if source_type == "synthetic":
+        quality["warnings"].append("Synthetic sample counts are for demonstration only, not official VAHAN registrations.")
     dataset = VahanDataset(
         dataset_id=f"project-{project_id}-vahan-import-v{version}", project_id=project_id,
         version_number=version, source_name=source_name, source_type=source_type,
-        verification_status="imported_unverified", data_type="registration_flow",
+        verification_status="demo_only" if source_type == "synthetic" else "imported_unverified", data_type="registration_flow",
         state=project.state, district=project.district if project.geography_type == "district" else None,
         date_start=periods[0], date_end=periods[-1], extraction_date=extracted,
         original_filename=filename, content_sha256=checksum, notes=notes.strip() or None,

@@ -337,6 +337,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Report-Data-Fingerprint"],
 )
 
 from app.routers import admin as admin_router, projects as projects_router, vahan as vahan_router, project_gis as project_gis_router, project_budget as project_budget_router, project_reports as project_reports_router, trip as trip_router

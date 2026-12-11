@@ -34,9 +34,11 @@ p { margin: 4pt 0 8pt; }
 <div class="page">
  <div class="top">EV INFRA MAP INDIA <span class="tag">PLANNING WORKSPACE REPORT · {{ meta.version }}</span></div>
  <div class="eyebrow">01 / EXECUTIVE SUMMARY</div>
+ {% if meta.missing %}<div class="warn"><b>Preview only — report inputs still needed:</b> {{ meta.missing | join(' ') }}</div>{% endif %}
  <h1>{{ project.name }}</h1>
  <p class="lead">{{ project.region }} · {{ project.geography_type | replace('_', ' ') | title }} · Target {{ project.target_year }}</p>
  <p>{{ project.objective }}</p>
+ {% if editorial.executive_summary %}<div class="notice"><b>Officer summary:</b> {{ editorial.executive_summary }}</div>{% endif %}
  <table class="kpis"><tr><td><span class="label">Planning budget</span><span class="value">{{ project.budget }}</span></td><td><span class="label">Known chargers</span><span class="value">{{ gis.known_chargers }}</span></td><td><span class="label">High-priority gap zones</span><span class="value">{{ gis.high_gap_cells }}</span></td><td><span class="label">Funded sites in scenario</span><span class="value">{{ budget.funded_count }}</span></td></tr></table>
  <table class="kpis"><tr><td><span class="label">Shortlisted / selected sites</span><span class="value">{{ candidates | length }}</span></td><td><span class="label">Estimated CAPEX</span><span class="value">{{ budget.capex }}</span></td><td><span class="label">Annual OPEX</span><span class="value">{{ budget.annual_opex }}</span></td><td><span class="label">Scenario remaining</span><span class="value">{{ budget.remaining }}</span></td></tr></table>
  <h3>Key finding</h3><div class="notice">{{ budget.funded_count }} candidate sites fit within saved budget scenario {{ budget.scenario_name }}. {{ impact.high_gap_near_funded }} of {{ impact.high_gap_baseline }} high-gap cell centres lie within 10 km of a selected site; this is a planning proximity estimate, not verified service coverage.</div>
@@ -47,6 +49,7 @@ p { margin: 4pt 0 8pt; }
  <div class="top">EV INFRA MAP INDIA <span class="tag">{{ meta.version }}</span></div><div class="eyebrow">02 / EV &amp; INFRASTRUCTURE ANALYSIS</div>
  <h2>Registration activity and charger coverage</h2>
  <div class="warn"><b>VAHAN dataset status:</b> {{ vahan.status }}. Historical registrations are flows, not the current active EV population.</div>
+ {% if editorial.registration_analysis %}<p><b>Officer analysis:</b> {{ editorial.registration_analysis }}</p>{% endif %}
  <table class="table"><tr><td>Dataset</td><td>{{ vahan.dataset_id }} · v{{ vahan.version }}</td></tr><tr><td>Source and date range</td><td>{{ vahan.source }} · {{ vahan.date_range }}</td></tr><tr><td>Recorded registrations</td><td>{{ vahan.registrations | format_number }}</td></tr></table>
  <h3>Historical EV registrations</h3><img class="chart" src="{{ charts.registrations }}" alt="Historical registrations chart" />
  <h3>Vehicle category distribution</h3><img class="chart" src="{{ charts.categories }}" alt="Vehicle categories chart" />
@@ -58,6 +61,7 @@ p { margin: 4pt 0 8pt; }
  <div class="top">EV INFRA MAP INDIA <span class="tag">{{ meta.version }}</span></div><div class="eyebrow">03 / RECOMMENDED CHARGING LOCATIONS</div>
  <h2>Selected sites within the project area</h2><p class="subtle">Green: funded candidates in the selected scenario · Blue: known charger directory records · Orange: screened high-gap cells. Site and charger operation require verification.</p>
  <img class="map" src="{{ maps.sites }}" alt="Static planning map" />{% if gis.map_note %}<p class="subtle">{{ gis.map_note }}</p>{% endif %}
+ {% if editorial.location_notes %}<p><b>Location notes:</b> {{ editorial.location_notes }}</p>{% endif %}
  <h3>Priority register{% if candidates | length > 8 %} · first 8 of {{ candidates | length }}{% endif %}</h3>
  <table class="table compact"><thead><tr><th>Site</th><th>Score</th><th>Nearest charger</th><th>Configuration</th><th>CAPEX</th><th>Status</th></tr></thead><tbody>{% for site in candidates[:8] %}<tr><td>{{ site.name }}<br/><span class="subtle">{{ site.id }}</span></td><td>{{ site.score }}/100</td><td>{% if site.nearest_km is not none %}{{ '%.1f' | format(site.nearest_km) }} km{% else %}Unknown{% endif %}</td><td>{{ site.configuration }}</td><td>{{ site.capex }}</td><td>{{ site.status }}</td></tr>{% endfor %}</tbody></table>
  <h3>Why the leading sites were selected</h3>{% for site in candidates[:3] %}<p><b>{{ loop.index }}. {{ site.name }}:</b> {{ site.reasons[:2] | join('; ') }}. <span class="subtle">Pending: {{ site.verification[:2] | join('; ') }}.</span></p>{% endfor %}
@@ -68,6 +72,7 @@ p { margin: 4pt 0 8pt; }
  <h2>Portfolio cost and planning impact</h2>
  <table class="kpis"><tr><td><span class="label">Planning budget</span><span class="value">{{ project.budget }}</span></td><td><span class="label">Selected CAPEX</span><span class="value">{{ budget.capex }}</span></td><td><span class="label">Annual OPEX</span><span class="value">{{ budget.annual_opex }}</span></td><td><span class="label">Scenario remaining</span><span class="value">{{ budget.remaining }}</span></td></tr></table>
  <p class="subtle">{{ budget.funded_count }} funded sites in saved scenario {{ budget.scenario_id }}. Cost assumption version {{ budget.cost_assumption_version }}; all amounts are planning estimates.</p>
+ {% if editorial.budget_notes %}<p><b>Officer budget notes:</b> {{ editorial.budget_notes }}</p>{% endif %}
  <table class="two"><tr><td><h3>CAPEX breakdown</h3><table class="table compact">{% for item in budget.breakdown %}<tr><td>{{ item.name }}</td><td style="text-align:right">{{ item.value }}</td></tr>{% endfor %}</table></td><td><h3>Cost distribution</h3><img class="chart" src="{{ charts.budget }}" alt="Budget breakdown chart" /></td></tr></table>
  <h3>Before and after · planning estimate</h3>
  <table class="table"><thead><tr><th>Indicator</th><th>Before</th><th>After planned deployment</th></tr></thead><tr><td>Known chargers in saved GIS analysis</td><td>{{ gis.known_chargers }}</td><td>Unchanged until installations are verified</td></tr><tr><td>High-gap cells in saved analysis</td><td>{{ impact.high_gap_baseline }}</td><td>{{ impact.high_gap_near_funded }} cell centres within 10 km of selected sites</td></tr><tr><td>Funded candidate sites in scenario</td><td>0 planned in scenario baseline</td><td>{{ budget.funded_count }} selected</td></tr><tr><td>Portfolio benefit score</td><td>Not applicable</td><td>{{ impact.portfolio_benefit }} planning score</td></tr></table>
@@ -78,6 +83,7 @@ p { margin: 4pt 0 8pt; }
  <div class="top">EV INFRA MAP INDIA <span class="tag">{{ meta.version }}</span></div><div class="eyebrow">05 / FINAL RECOMMENDATIONS</div>
  <h2>Next steps for planning review</h2>
  <p>Prioritize field verification of the scenario's leading sites before procurement or any installation decision.</p>
+ {% if editorial.recommendations %}<div class="notice"><b>Officer recommendations:</b> {{ editorial.recommendations }}</div>{% endif %}
  <table class="table compact"><thead><tr><th>Order</th><th>Funded location</th><th>Estimated CAPEX</th><th>Verification</th></tr></thead><tbody>{% for site in candidates[:6] %}<tr><td>{{ loop.index }}</td><td>{{ site.name }}</td><td>{{ site.capex }}</td><td>{{ site.verification[:2] | join('; ') }}</td></tr>{% endfor %}</tbody></table>
  {% if candidates | length > 6 %}<p class="subtle">{{ candidates | length - 6 }} further funded locations are retained in the immutable report snapshot.</p>{% endif %}
  <p class="notice"><b>Budget summary:</b> {{ budget.capex }} selected CAPEX; {{ budget.annual_opex }} estimated annual OPEX; {{ budget.remaining }} remains in the saved scenario. Field verification required.</p>

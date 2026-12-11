@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { CalendarDays, Database, FileUp, ShieldAlert, TrendingUp } from 'lucide-react'
 import { getVahanSummary, importVahan, listVahanDatasets, previewVahan, selectVahanDataset, type VahanDataset, type VahanPreview, type VahanSummary } from '../services/vahanApi'
 
@@ -15,6 +15,7 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const reload = useCallback(async () => {
     const nextSummary = await getVahanSummary(projectId)
     const nextDatasets = await listVahanDatasets(projectId)
@@ -22,12 +23,21 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
   }, [projectId])
   useEffect(() => { void reload().catch((reason: Error) => setError(reason.message)) }, [reload])
 
-  async function inspect() {
-    if (!file) return
+  async function inspect(selectedFile: File | null = file) {
+    if (!selectedFile) return
     setBusy(true); setError(''); setPreview(null)
-    try { setPreview(await previewVahan(projectId, file)) }
+    try { setPreview(await previewVahan(projectId, selectedFile)) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Preview failed.') }
     finally { setBusy(false) }
+  }
+  function chooseFile(selectedFile: File | null) {
+    setFile(selectedFile)
+    setPreview(null)
+    setError('')
+    if (!selectedFile) return
+    setSourceName((previous) => previous.trim() || selectedFile.name.replace(/\.(csv|xlsx)$/i, '').replace(/[_-]+/g, ' ').slice(0, 240))
+    setSourceType(/synthetic|demo/i.test(selectedFile.name) ? 'synthetic' : 'other')
+    void inspect(selectedFile)
   }
   async function importFile(event: FormEvent) {
     event.preventDefault()
@@ -35,7 +45,9 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
     setBusy(true); setError('')
     try {
       await importVahan(projectId, file, { source_name: sourceName, source_type: sourceType, extraction_date: extractionDate, notes })
-      setPreview(null); setFile(null); await reload()
+      setPreview(null); setFile(null); setSourceName(''); setExtractionDate(''); setNotes('')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      await reload()
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Import failed.') }
     finally { setBusy(false) }
   }
@@ -50,6 +62,11 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
   const quality = summary?.data_quality
   const maxMonth = Math.max(1, ...(summary?.monthly_registrations.map((row) => row.registrations) || []))
   const maxYear = Math.max(1, ...(summary?.annual_registrations.map((row) => row.registrations) || []))
+  const importBlockedReason = busy ? 'Please wait for the current action to finish.'
+    : !file ? 'Choose a CSV or XLSX dataset file to begin.'
+    : !preview ? 'The file is being checked. Use Preview and validate to try again if needed.'
+    : !preview.valid ? 'Fix the validation errors above. The rows must match this project’s geography.'
+    : sourceName.trim().length < 3 ? 'Enter a source name with at least 3 characters.' : ''
   return <section className="private-section vahan-section" aria-labelledby="vahan-title">
     <div className="vahan-heading"><span><TrendingUp size={21} aria-hidden="true" /></span><div><h2 id="vahan-title">VAHAN data</h2><small>Historical registrations · not active EV stock</small></div></div>
     {error && <p role="alert" className="private-error">{error}</p>}
@@ -87,14 +104,15 @@ export default function VahanIntelligence({ projectId, canEdit }: { projectId: n
       </details>
     </>}
     {canEdit && <details className="vahan-import-panel" open={!dataset}><summary><FileUp size={17} aria-hidden="true" /> Import a registration dataset</summary><form className="private-form vahan-import" onSubmit={(event) => void importFile(event)}><h3>Import aggregate registrations</h3><details className="vahan-format-help"><summary>File requirements</summary><p>CSV or XLSX, up to 5 MB and 10,000 rows. Required columns: state, district, year, month, vehicle category, fuel type, registration count. Optional: RTO. Only electric rows matching this project geography are accepted.</p></details>
-      <label>Dataset file<input type="file" accept=".csv,.xlsx" onChange={(event) => { setFile(event.target.files?.[0] || null); setPreview(null) }} /></label>
+      <label>Dataset file<input ref={fileInputRef} type="file" accept=".csv,.xlsx" disabled={busy} onChange={(event) => chooseFile(event.target.files?.[0] || null)} /></label>
       <button type="button" disabled={!file || busy} onClick={() => void inspect()}>Preview and validate</button>
       {preview && <div className="vahan-preview"><strong>{preview.valid ? 'Valid for import' : 'Validation errors'}</strong><p>{preview.quality.row_count} valid rows · {preview.quality.months_represented} months represented</p>{preview.errors.length > 0 && <ul>{preview.errors.map((item, index) => <li key={index}>{item}</li>)}</ul>}{preview.quality.warnings.length > 0 && <ul>{preview.quality.warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>}<details><summary>Preview first {preview.preview.length} rows and column mapping</summary><pre>{JSON.stringify({ mapping: preview.column_mapping, rows: preview.preview }, null, 2)}</pre></details></div>}
       <label>Source name<input required minLength={3} maxLength={240} value={sourceName} onChange={(event) => setSourceName(event.target.value)} /></label>
-      <label>Source type<select value={sourceType} onChange={(event) => setSourceType(event.target.value)}><option value="other">Other aggregate</option><option value="official_aggregate">Official aggregate (self declared; unverified)</option></select></label>
+      <label>Source type<select value={sourceType} onChange={(event) => setSourceType(event.target.value)}><option value="other">Other aggregate</option><option value="official_aggregate">Official aggregate (self declared; unverified)</option><option value="synthetic">Synthetic demonstration data</option></select></label>
       <label>Extraction date<input type="date" value={extractionDate} onChange={(event) => setExtractionDate(event.target.value)} /></label>
       <label className="vahan-notes">Provenance notes<textarea maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
-      <button className="private-primary" disabled={!preview?.valid || busy}>{busy ? 'Working…' : 'Import as new version'}</button>
+      <button className="private-primary" disabled={Boolean(importBlockedReason)} aria-describedby={importBlockedReason ? 'vahan-import-reason' : undefined}>{busy ? 'Working…' : 'Import as new version'}</button>
+      {importBlockedReason && <p id="vahan-import-reason" className="private-form-hint" role="status">{importBlockedReason}</p>}
     </form></details>}
   </section>
 }

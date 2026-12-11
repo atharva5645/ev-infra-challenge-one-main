@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useSession } from '../components/AuthGate'
 import { authMode, logout } from '../services/auth'
-import { createProject, deleteProject, listProjects, type Project, type ProjectInput } from '../services/projectsApi'
+import { createProject, deleteProject, listProjects, MIN_PROJECT_BUDGET_INR, parseProjectBudgetPaise, type Project, type ProjectInput } from '../services/projectsApi'
 import { getGisGeographies, type GisGeography } from '../services/gisApi'
 
 const initial = (state = '', district = ''): ProjectInput => ({
@@ -40,11 +40,8 @@ export default function Workspace({ embedded = false }: { embedded?: boolean }) 
     event.preventDefault()
     setError(''); setBusy(true)
     try {
-      if (!/^\d+(\.\d{1,2})?$/.test(budgetRupees)) throw new Error('Enter a valid INR amount with at most two decimal places.')
-      const [whole, fraction = ''] = budgetRupees.split('.')
-      const paise = BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2))
-      if (paise > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Budget exceeds the supported amount.')
-      const project = await createProject({ ...form, budget_paise: Number(paise), district: form.district || null, geography_reference: form.geography_reference || null })
+      const budget_paise = parseProjectBudgetPaise(budgetRupees)
+      const project = await createProject({ ...form, budget_paise, district: form.district || null, geography_reference: form.geography_reference || null })
       navigate(`/workspace/projects/${project.id}${['city', 'highway_corridor', 'custom'].includes(project.geography_type) ? '?tab=gis' : ''}`)
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create project.') }
     finally { setBusy(false) }
@@ -79,7 +76,7 @@ export default function Workspace({ embedded = false }: { embedded?: boolean }) 
       {form.geography_type === 'district' && <p className="private-form-hint">Choose a source-listed district for GIS screening. Newer districts may not yet have a validated source polygon.</p>}
       <label className="workspace-form-wide">Objective<textarea required minLength={3} value={form.objective} onChange={(e) => change('objective', e.target.value)} placeholder="Meet future EV demand" /></label>
       <label>Target Year<input type="number" min="2026" max="2100" required value={form.target_year} onChange={(e) => change('target_year', Number(e.target.value))} /></label>
-      <label>Planning Budget (INR)<input inputMode="decimal" required value={budgetRupees} onChange={(e) => setBudgetRupees(e.target.value)} placeholder="50000000" /></label>
+      <label>Planning Budget (INR)<input type="number" min={MIN_PROJECT_BUDGET_INR} step="any" inputMode="decimal" required value={budgetRupees} onChange={(e) => setBudgetRupees(e.target.value)} placeholder="1500000" /></label>
       <button className="private-primary" disabled={busy}>Create Project</button>
     </form>}
     {projects.length === 0 && !creating && <p>No projects yet. Create your first planning project.</p>}

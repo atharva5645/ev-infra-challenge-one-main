@@ -79,7 +79,7 @@ class ProjectCreate(BaseModel):
     geography_reference: str | None = Field(default=None, max_length=200)
     objective: str = Field(min_length=3, max_length=2000)
     target_year: int = Field(ge=2026, le=2100)
-    budget_paise: int = Field(ge=0, le=10_000_000_000_000)
+    budget_paise: int = Field(ge=150_000_000, le=10_000_000_000_000)
 
     @model_validator(mode="after")
     def require_region(self):
@@ -97,7 +97,7 @@ class ProjectUpdate(BaseModel):
     geography_reference: str | None = Field(default=None, max_length=200)
     objective: str | None = Field(default=None, min_length=3, max_length=2000)
     target_year: int | None = Field(default=None, ge=2026, le=2100)
-    budget_paise: int | None = Field(default=None, ge=0, le=10_000_000_000_000)
+    budget_paise: int | None = Field(default=None, ge=150_000_000, le=10_000_000_000_000)
     status: ProjectStatus | None = None
     revision: int = Field(ge=1)
 

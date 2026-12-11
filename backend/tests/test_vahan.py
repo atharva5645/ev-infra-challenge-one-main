@@ -1,6 +1,7 @@
 """Phase 2 registration-flow import, provenance, quality, and project isolation."""
 import io
 import asyncio
+from pathlib import Path
 
 from openpyxl import Workbook
 from sqlalchemy import inspect, select
@@ -11,8 +12,35 @@ from app.db.models import (AuditEvent, ProjectVahanSelection, VahanDataset, Vaha
                            ProjectGisAnalysis, ProjectGisCell, ProjectGisCandidate)
 from migrations import phase2_vahan_data
 from migrations.phase1_private_workspace import version_table
+from app.services.vahan_validation import validate_upload
 
 from test_auth_projects import client, headers, project_input
+
+
+def test_validation_samples_match_current_project_geographies():
+    demo_data = Path(__file__).resolve().parents[2] / "demo-data"
+    for filename, state in (("vahan_bangalore_synthetic_validation_sample.csv", "Karnataka"),
+                            ("vahan_gujarat_synthetic_validation_sample.csv", "Gujarat")):
+        content = (demo_data / filename).read_bytes()
+        result = validate_upload(filename, content, state=state, district=None)
+        assert result["valid"], result["errors"]
+        assert result["quality"]["months_represented"] == 12
+        assert result["quality"]["row_count"] == 24
+
+
+def test_synthetic_upload_cannot_be_labelled_as_official(client):
+    http, _ = client
+    project_id = http.post("/api/v1/projects", json=project_input(), headers=headers("a")).json()["data"]["id"]
+    content = csv_bytes("Karnataka,Belagavi,2025,1,2W,Electric,10")
+    imported = http.post(f"/api/v1/projects/{project_id}/vahan/import",
+                         files={"file": ("synthetic_demo.csv", content)},
+                         data={"source_name": "Synthetic sample", "source_type": "official_aggregate"},
+                         headers=headers("a"))
+    assert imported.status_code == 201, imported.text
+    dataset = imported.json()["data"]
+    assert dataset["source_type"] == "synthetic"
+    assert dataset["verification_status"] == "demo_only"
+    assert any("not official" in warning for warning in dataset["quality_summary"]["warnings"])
 
 
 def test_phase2_migration_is_additive_and_idempotent(monkeypatch):

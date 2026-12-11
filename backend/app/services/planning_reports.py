@@ -95,7 +95,8 @@ def _map(boundary_geojson: dict, chargers: list[dict], sites: list[dict], cells:
 
 async def build_context(db: AsyncSession, project: Project, officer: Officer,
                         scenario_id: int | None, gis_version: int | None,
-                        remarks: dict[str, str] | None = None) -> tuple[dict | None, list[str]]:
+                        remarks: dict[str, str] | None = None,
+                        edits: dict[str, str] | None = None) -> tuple[dict | None, list[str]]:
     """Return report data or actionable readiness failures; never fetch live OSM."""
     missing: list[str] = []
     if not all((project.name.strip(), project.state.strip(), project.objective.strip(), project.target_year, project.budget_paise > 0)):
@@ -226,6 +227,8 @@ async def build_context(db: AsyncSession, project: Project, officer: Officer,
                         "Candidate scores and budget costs are planning estimates, not approvals or quotations."],
         "officer": {"name": officer.name, "organization": officer.organization or "Not recorded",
                     "remarks": remarks or {"observations": "", "implementation_notes": "", "administrative_remarks": ""}},
+        "editorial": {key: str((edits or {}).get(key, "")).strip() for key in (
+            "executive_summary", "registration_analysis", "location_notes", "budget_notes", "recommendations")},
         "meta": {"generated_at": datetime.now(timezone.utc).isoformat(), "status": "draft", "version": None,
                  "demo": True},
     }
@@ -239,6 +242,123 @@ async def build_context(db: AsyncSession, project: Project, officer: Officer,
     return context, []
 
 
+async def build_preview_context(db: AsyncSession, project: Project, officer: Officer,
+                                scenario_id: int | None, gis_version: int | None,
+                                remarks: dict[str, str] | None = None,
+                                edits: dict[str, str] | None = None) -> tuple[dict, list[str]]:
+    """Show every saved input in the template, marking missing parts without saving a report."""
+    complete, missing = await build_context(db, project, officer, scenario_id, gis_version, remarks, edits)
+    if complete is not None:
+        return complete, []
+
+    dataset = await active_dataset(db, project.id)
+    analysis_query = select(ProjectGisAnalysis).where(ProjectGisAnalysis.project_id == project.id)
+    if gis_version is not None:
+        analysis_query = analysis_query.where(ProjectGisAnalysis.version_number == gis_version)
+    analysis = (await db.execute(analysis_query.order_by(ProjectGisAnalysis.version_number.desc()).limit(1))).scalar_one_or_none()
+    scenario_query = select(BudgetScenario).where(BudgetScenario.project_id == project.id)
+    if scenario_id is not None:
+        scenario_query = scenario_query.where(BudgetScenario.id == scenario_id)
+    scenario = (await db.execute(scenario_query.order_by(BudgetScenario.id.desc()).limit(1))).scalar_one_or_none()
+    registrations = (await db.execute(select(VahanRegistration).where(
+        VahanRegistration.dataset_id == dataset.id))).scalars().all() if dataset else []
+    monthly: dict[str, int] = defaultdict(int)
+    categories: dict[str, int] = defaultdict(int)
+    for row in registrations:
+        monthly[f"{row.year:04d}-{row.month:02d}"] += row.registration_count
+        categories[row.vehicle_category] += row.registration_count
+
+    result = scenario.result or {} if scenario else {}
+    selected = result.get("selected_sites", [])
+    candidate_ids = [str(item.get("candidate_id", "")) for item in selected]
+    candidates = (await db.execute(select(ProjectGisCandidate).where(
+        ProjectGisCandidate.project_id == project.id,
+        ProjectGisCandidate.analysis_id == analysis.id,
+        ProjectGisCandidate.candidate_id.in_(candidate_ids)))).scalars().all() if analysis and candidate_ids else []
+    by_id = {item.candidate_id: item for item in candidates}
+    sites = []
+    cost_keys = ("equipment_cost_paise", "electrical_cost_paise", "civil_cost_paise",
+                 "installation_cost_paise", "software_cost_paise", "contingency_cost_paise")
+    totals = {key: 0 for key in cost_keys}
+    for item in selected:
+        candidate = by_id.get(str(item.get("candidate_id", "")))
+        plan = item.get("plan") or {}
+        estimate = plan.get("estimate") or {}
+        if not candidate or not estimate:
+            continue
+        for key in cost_keys:
+            totals[key] += int(estimate.get(key) or 0)
+        sites.append({"id": candidate.candidate_id, "name": candidate.name,
+                      "latitude": candidate.latitude, "longitude": candidate.longitude,
+                      "score": round(candidate.suitability_score, 1),
+                      "nearest_km": candidate.nearest_charger_distance_km,
+                      "configuration": ", ".join(f"{line.get('quantity', 0)} x {str(line.get('type', '')).replace('_', ' ')}" for line in plan.get("chargers", [])) or "Not configured",
+                      "capex": money(estimate.get("total_capex_paise")), "status": "Selected in scenario",
+                      "reasons": list(candidate.reasons or [])[:3],
+                      "verification": list(candidate.pending_verification or [])[:3]})
+    cells = (await db.execute(select(ProjectGisCell).where(
+        ProjectGisCell.analysis_id == analysis.id,
+        ProjectGisCell.coverage_gap_score >= 70))).scalars().all() if analysis else []
+    near_cells = [cell for cell in cells if any(haversine_km(
+        (cell.center_lat, cell.center_lon), (site["latitude"], site["longitude"])) <= 10 for site in sites)]
+    map_image = _chart([], width=1100, height=475)
+    if analysis and analysis.boundary_geojson:
+        try:
+            boundary = shape(analysis.boundary_geojson["features"][0]["geometry"])
+            chargers = await known_chargers(db, boundary)
+            map_image = _map(analysis.boundary_geojson, chargers, sites, near_cells)
+        except (ValueError, KeyError, TypeError, IndexError):
+            pass
+
+    context = {
+        "project": {"id": project.id, "code": project.project_code, "name": project.name,
+                    "region": ", ".join(filter(None, [project.district, project.state])),
+                    "geography_type": project.geography_type, "objective": project.objective,
+                    "target_year": project.target_year, "budget": money(project.budget_paise),
+                    "revision": project.revision, "status": project.status},
+        "vahan": {"dataset_id": dataset.dataset_id if dataset else "Not available",
+                  "version": dataset.version_number if dataset else "-",
+                  "status": ("Synthetic demo dataset" if dataset.source_type == "synthetic" else "Imported - unverified") if dataset else "No dataset selected",
+                  "source": dataset.source_name if dataset else "Not available",
+                  "date_range": f"{dataset.date_start} to {dataset.date_end}" if dataset else "Not available",
+                  "registrations": sum(monthly.values()), "categories": dict(categories)},
+        "gis": {"analysis_id": analysis.analysis_id if analysis else "Not available",
+                "version": analysis.version_number if analysis else "-",
+                "known_chargers": (analysis.summary or {}).get("existing_known_chargers", 0) if analysis else 0,
+                "high_gap_cells": len(cells), "gap_cells": (analysis.summary or {}).get("gap_cells", 0) if analysis else 0,
+                "charger_snapshot_date": analysis.charger_snapshot_date if analysis else "Not available",
+                "map_note": "Preview only. Missing or inconsistent report inputs are listed on page 1."},
+        "candidates": sites,
+        "budget": {"scenario_id": scenario.id if scenario else "Not available",
+                   "scenario_name": scenario.name if scenario else "No scenario saved",
+                   "funded_count": len(sites), "capex": money(result.get("total_capex_paise", 0)) if scenario else NOT_INCLUDED,
+                   "annual_opex": money(result.get("annual_opex_paise", 0)) if scenario else NOT_INCLUDED,
+                   "remaining": money(result.get("budget_remaining_paise", 0)) if scenario else NOT_INCLUDED,
+                   "cost_assumption_version": "Not available",
+                   "breakdown": [{"name": key.replace("_cost_paise", "").title(), "value": money(value)} for key, value in totals.items()]},
+        "impact": {"high_gap_baseline": len(cells), "high_gap_near_funded": len(near_cells),
+                   "portfolio_benefit": result.get("portfolio_benefit", "Not available"),
+                   "method": "Incomplete preview. Fill the listed inputs before saving a report."},
+        "sources": [source for source in (
+            f"VAHAN: {dataset.source_name}" if dataset else None,
+            f"Chargers: BEE directory snapshot {analysis.charger_snapshot_date}" if analysis else None,
+            f"Budget scenario: {scenario.name}" if scenario else None) if source],
+        "limitations": ["This is an incomplete preview and cannot be saved as a report version."],
+        "officer": {"name": officer.name, "organization": officer.organization or "Not recorded",
+                    "remarks": remarks or {"observations": "", "implementation_notes": "", "administrative_remarks": ""}},
+        "editorial": {key: str((edits or {}).get(key, "")).strip() for key in (
+            "executive_summary", "registration_analysis", "location_notes", "budget_notes", "recommendations")},
+        "meta": {"generated_at": datetime.now(timezone.utc).isoformat(), "status": "preview",
+                 "version": "PREVIEW", "demo": True, "missing": missing},
+        "charts": {"registrations": _chart(list(monthly.items())[-10:]),
+                   "categories": _chart(sorted(categories.items(), key=lambda pair: -pair[1])[:6]),
+                   "budget": _chart([(key.replace("_cost_paise", "").title(), value // 100) for key, value in totals.items()]),
+                   "impact": _chart([("High-gap cells", len(cells)), ("Near selected sites", len(near_cells))])},
+        "maps": {"sites": map_image},
+    }
+    return context, missing
+
+
 def render_pdf(context: dict) -> bytes:
     """Render the repository's existing HTML template with no external resource access."""
     env = Environment(loader=FileSystemLoader(TEMPLATE_ROOT), autoescape=select_autoescape(["html", "xml"]))
@@ -249,6 +369,11 @@ def render_pdf(context: dict) -> bytes:
     if result.err:
         raise ValueError("PDF rendering failed; the report was not saved.")
     document = output.getvalue()
-    if len(document) > 8_000_000 or len(PdfReader(BytesIO(document)).pages) != 5:
-        raise ValueError("The report did not render as exactly five pages; the report was not saved.")
+    if len(document) > 8_000_000:
+        raise ValueError("The report PDF is too large. Reduce the written content and preview again.")
+    pages = len(PdfReader(BytesIO(document)).pages)
+    if pages > 5:
+        raise ValueError("The report text exceeds five pages. Shorten the custom wording or officer remarks and preview again.")
+    if pages < 5:
+        raise ValueError("The report template rendered fewer than five pages; the report was not saved.")
     return document

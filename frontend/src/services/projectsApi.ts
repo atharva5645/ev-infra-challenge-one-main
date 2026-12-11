@@ -22,6 +22,26 @@ export type ProjectInput = Pick<Project,
   'name' | 'geography_type' | 'state' | 'district' | 'geography_reference' |
   'objective' | 'target_year' | 'budget_paise'>
 
+export const MIN_PROJECT_BUDGET_INR = 1_500_000
+const MIN_PROJECT_BUDGET_PAISE = BigInt(MIN_PROJECT_BUDGET_INR) * 100n
+
+/** Parse an INR budget string into integer paise, enforcing the 15 lakh minimum. */
+export function parseProjectBudgetPaise(raw: string): number {
+  const trimmed = raw.trim()
+  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
+    throw new Error('Enter a valid INR amount with at most two decimal places.')
+  }
+  const [whole, fraction = ''] = trimmed.split('.')
+  const paise = BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2))
+  if (paise < MIN_PROJECT_BUDGET_PAISE) {
+    throw new Error('Minimum planning budget is ₹15,00,000 (15 lakh INR).')
+  }
+  if (paise > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error('Budget exceeds the supported amount.')
+  }
+  return Number(paise)
+}
+
 const json = (body: unknown): RequestInit => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 export const listProjects = () => privateRequest<Project[]>('/api/v1/projects')
 export const getProject = (id: number) => privateRequest<Project>(`/api/v1/projects/${id}`)

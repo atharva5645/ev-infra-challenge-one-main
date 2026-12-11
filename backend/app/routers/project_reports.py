@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -16,7 +17,7 @@ from app.db.models import AuditEvent, Officer, PlanningReport
 from app.db.session import get_db
 from app.security.auth import approved_officer
 from app.security.projects import accessible_project
-from app.services.planning_reports import build_context, render_pdf
+from app.services.planning_reports import build_context, build_preview_context, render_pdf
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/reports", tags=["project reports"])
 
@@ -28,11 +29,31 @@ class Remarks(BaseModel):
     administrative_remarks: str = Field(default="", max_length=1500)
 
 
+class ReportEdits(BaseModel):
+    """Officer-authored narrative; sourced figures and site coordinates stay read-only."""
+    model_config = ConfigDict(extra="forbid")
+    executive_summary: str = Field(default="", max_length=500)
+    registration_analysis: str = Field(default="", max_length=500)
+    location_notes: str = Field(default="", max_length=500)
+    budget_notes: str = Field(default="", max_length=500)
+    recommendations: str = Field(default="", max_length=500)
+
+
 class ReportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scenario_id: int = Field(ge=1)
     gis_version: int = Field(ge=1)
     remarks: Remarks = Field(default_factory=Remarks)
+    edits: ReportEdits = Field(default_factory=ReportEdits)
+    reviewed_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scenario_id: int | None = Field(default=None, ge=1)
+    gis_version: int | None = Field(default=None, ge=1)
+    remarks: Remarks = Field(default_factory=Remarks)
+    edits: ReportEdits = Field(default_factory=ReportEdits)
 
 
 def metadata(row: PlanningReport) -> dict:
@@ -48,8 +69,14 @@ def metadata(row: PlanningReport) -> dict:
 def preview_data(context: dict | None, missing: list[str]) -> dict:
     if context is None:
         return {"ready": False, "missing": missing, "report": None}
-    return {"ready": True, "missing": [], "report": {key: value for key, value in context.items()
+    return {"ready": not missing, "missing": missing, "report": {key: value for key, value in context.items()
             if key not in {"charts", "maps"}}}
+
+
+def report_fingerprint(context: dict) -> str:
+    """Identify the exact sourced data and officer wording shown in a preview."""
+    reviewed = {key: value for key, value in context.items() if key != "meta"}
+    return sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
 async def next_version(db: AsyncSession, project_id: int) -> int:
@@ -70,8 +97,27 @@ async def preview(project_id: int, scenario_id: int | None = Query(default=None,
                   gis_version: int | None = Query(default=None, ge=1),
                   officer: Officer = Depends(approved_officer), db: AsyncSession = Depends(get_db)):
     project = await accessible_project(db, project_id, officer)
-    context, missing = await build_context(db, project, officer, scenario_id, gis_version)
+    context, missing = await build_preview_context(db, project, officer, scenario_id, gis_version)
     return {"success": True, "data": preview_data(context, missing)}
+
+
+@router.post("/preview/pdf")
+async def preview_pdf(project_id: int, payload: PreviewInput,
+                      officer: Officer = Depends(approved_officer), db: AsyncSession = Depends(get_db)):
+    """Render the same HTML template used for saved reports without creating a version."""
+    project = await accessible_project(db, project_id, officer)
+    context, missing = await build_preview_context(db, project, officer, payload.scenario_id,
+                                                   payload.gis_version, payload.remarks.model_dump(), payload.edits.model_dump())
+    context["meta"].update({"version": "PREVIEW", "status": "preview",
+                             "demo": os.getenv("AUTH_MODE", "demo") == "demo"})
+    try:
+        pdf = await run_in_threadpool(render_pdf, context)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(content=pdf, media_type="application/pdf", headers={
+        "Content-Disposition": 'inline; filename="planning-report-preview.pdf"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "X-Report-Data-Fingerprint": report_fingerprint(context)})
 
 
 @router.get("")
@@ -88,9 +134,11 @@ async def generate(project_id: int, payload: ReportInput, officer: Officer = Dep
                    db: AsyncSession = Depends(get_db)):
     project = await accessible_project(db, project_id, officer, edit=True)
     context, missing = await build_context(db, project, officer, payload.scenario_id, payload.gis_version,
-                                           payload.remarks.model_dump())
+                                           payload.remarks.model_dump(), payload.edits.model_dump())
     if missing or context is None:
         raise HTTPException(409, "Report cannot be generated yet: " + "; ".join(missing))
+    if report_fingerprint(context) != payload.reviewed_fingerprint:
+        raise HTTPException(409, "Saved project data or report wording changed since preview. Refresh the PDF preview before saving.")
     version = await next_version(db, project_id)
     context["meta"].update({"version": f"REPORT-V{version}", "status": "draft",
                              "demo": os.getenv("AUTH_MODE", "demo") == "demo"})
